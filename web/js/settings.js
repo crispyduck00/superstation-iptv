@@ -1,5 +1,35 @@
 /* The profile's own settings: profile, languages, look, playback, privacy, this device. */
 'use strict';
+// These choices travel with the browser. The server still checks the active profile on every request.
+V.deviceSource = function (kind) {
+  var id = V.ls.get('source.' + kind, '');
+  return typeof id === 'string' ? id : '';
+};
+V.bindDeviceSources = function (view) {
+  var box = V.$('[data-device-sources]', view);
+  if (!box || S.offline) return;
+  V.api('/api/library-sources').then(function (data) {
+    var lists = data.lists || [];
+    var field = function (kind, title) {
+      var id = V.deviceSource(kind);
+      return '<label class="field"><span>' + title + '</span><select class="input" data-device-source="' + kind + '">' +
+        '<option value="">' + V.t('Automatic') + '</option>' +
+        (id && !lists.some(function (l) { return l.id === id; }) ? '<option value="' + V.esc(id) + '" selected disabled>' + V.t('Unavailable on this profile') + '</option>' : '') +
+        lists.map(function (l) { return '<option value="' + V.esc(l.id) + '"' + (l.id === id ? ' selected' : '') + '>' + V.esc(l.name) + '</option>'; }).join('') +
+        '</select></label>';
+    };
+    if (!lists.length && !V.deviceSource('play') && !V.deviceSource('download')) return;
+    var dl = S.settings.allowDownloads || S.profile.admin;
+    box.innerHTML = '<div class="grid2">' + field('play', V.t('Preferred playback source')) +
+      (dl ? field('download', V.t('Download source')) : '') + '</div>' +
+      '<p class="dim small">' + V.t('For movies and episodes on this device. Playback can use another source when needed.') +
+      (dl ? ' ' + V.t('Downloads use only the selected source. Choose Automatic to allow any source.') : '') + '</p>';
+    box.addEventListener('change', function (e) {
+      var kind = e.target.dataset.deviceSource;
+      if (kind === 'play' || kind === 'download') V.ls.set('source.' + kind, e.target.value);
+    });
+  }).catch(V.fail);
+};
 /**
  * A settings section's heading, in the app's language. Its English stays on it (data-h): settingsnav.js, easy.js and
  * guest.js sort, shorten and hide sections by that name, whatever language it's shown in.
@@ -63,6 +93,7 @@ V.route('settings', function (view) {
     '<p><a href="#/mine/history">' + V.t('Watch history') + '</a> · ' + V.t('pause it or clear it there.') + '</p><p data-area="viewing"><a href="#/viewing">' + V.t('Your viewing') + '</a> · ' + V.t('time watched, favourites and your year in review.') + '</p></section>' +
 
     '<section class="card-sec">' + V.secHead('This device') + '<label class="field"><span>' + V.t('Device name (shown when you use “Play on…”)') + '</span><div class="inline"><input class="input" data-devname value="' + V.esc(V.device.name) + '" maxlength="40"><button class="btn" data-a="devname">' + V.t('Save') + '</button></div></label>' +
+    '<div data-device-sources></div>' +
     (uiLangs.length > 1 ? '<label class="field"><span>' + V.t('Language of the app on this device') + '</span><select class="input" data-uilang><option value="">' + V.t('Automatic (this browser’s language)') + '</option>' + uiLangs.map(function (l) { return '<option value="' + V.esc(l.code) + '"' + (l.code === uiLang ? ' selected' : '') + '>' + V.esc(l.name) + '</option>'; }).join('') + '</select></label>' : '') +
     '<label class="check"><input type="checkbox" data-askprofile' + (V.ls.get('askProfile', false) ? ' checked' : '') + '><span>' + V.t('Ask “Who’s watching?” every time the app opens on this device') + '</span></label>' +
     '<div class="btn-row">' + (V.installPrompt ? '<button class="btn" data-a="install">' + V.icon('download') + ' ' + V.t('Install as an app') + '</button>' : '') + '<button class="btn" data-a="keys">' + V.icon('help') + ' ' + V.t('Keyboard & remote shortcuts') + '</button></div>' +
@@ -78,6 +109,7 @@ V.route('settings', function (view) {
   if (V.settingsExtraBind) V.settingsExtraBind(view);
   if (V.bindFollowSettings) V.bindFollowSettings(view);
   if (V.bindPlayerPrefs) V.bindPlayerPrefs(view);
+  V.bindDeviceSources(view);
   // http streams on this https site: does this browser let them through?
   var ms = V.$('.mixed-state', view);
   if (ms) {

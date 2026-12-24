@@ -107,6 +107,31 @@ test('a new version waits for a film started, a letter typed or a dialog opened 
   assert.deepStrictEqual(await run(null, { page: 'multiview' }), [0, 1], 'four channels at once are being watched too');
 });
 
+test('playback and download source choices stay separate on this device', async () => {
+  const ls = {};
+  const serve = () => ({ body: { lists: [{ id: 'one', name: 'Movies' }, { id: 'two', name: '<Clips>' }] } });
+  const { V, S, w } = page(['settings.js', 'downloads.js'], serve, { ls });
+  S.profile = { id: 'viewer' }; S.settings = { allowDownloads: true };
+  const view = node(), box = view.querySelector('[data-device-sources]');
+  V.bindDeviceSources(view);
+  await tick();
+  assert.match(box.innerHTML, /&lt;Clips&gt;/);
+  const choose = (kind, id) => box.fire('change', { target: { dataset: { deviceSource: kind }, value: id } });
+  choose('play', 'one');
+  choose('download', 'two');
+  assert.strictEqual(page(['settings.js'], serve).V.deviceSource('play'), '');
+  const next = page(['settings.js'], serve, { ls }).V;
+  assert.strictEqual(next.deviceSource('play'), 'one');
+  assert.strictEqual(next.deviceSource('download'), 'two');
+  let url;
+  w.document.createElement = () => ({ click() { url = this.href; }, remove() {} });
+  V.downloads.start({ t: 'movie', k: 'title', u: 'https://example.test/other.mp4' }, { quality: 0 });
+  assert.strictEqual(url, '/api/download/title?prefer=two');
+  choose('download', '');
+  V.downloads.start({ t: 'episode', k: 'ep' }, { quality: 720 });
+  assert.strictEqual(url, '/api/download/ep?height=720');
+});
+
 test('a download that fails is shown and kept as failed, not as still downloading', async () => {
   const kept = {}, fail = { ok: false, status: 502, json: async () => ({ error: 'The provider refused.' }) };
   const { V, S, w } = page(['downloads.js'], (m, p) => (/^\/api\/download\//.test(p) ? { raw: fail } : { body: {} }),

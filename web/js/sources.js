@@ -8,7 +8,8 @@
   var memo = {}; // (k → { at, r }: the player's menu and the title page ask for the same list)
   // (Kept per profile: the list is only the copies in that profile's languages, and switching profile doesn't reload
   // the page — another profile's list would make the player skip every copy this one may play.)
-  var mk = function (k) { return (S.profile && S.profile.id || '') + '|' + k; };
+  var preferred = function () { return V.deviceSource ? V.deviceSource('play') : ''; };
+  var mk = function (k) { return (S.profile && S.profile.id || '') + '|' + preferred() + '|' + k; };
   // (And forgotten when the catalogue loads again — as it does after this profile's languages change — since
   // sourcesKnown's list never goes out of date on its own.)
   V.on('catalog', function () { memo = {}; });
@@ -20,7 +21,9 @@
   V.sourcesOf = function (it, ask) {
     var key = mk(it.k), m = memo[key];
     if (m && Date.now() - m.at < (ask && !m.ask ? 0 : 120000)) return Promise.resolve(m.r);
-    return V.api(url(it, ask)).then(function (r) { memo[key] = { at: Date.now(), r: r, ask: !!ask }; return r; });
+    var path = url(it, ask);
+    if (preferred()) path += (path.indexOf('?') < 0 ? '?' : '&') + 'prefer=' + encodeURIComponent(preferred());
+    return V.api(path).then(function (r) { memo[key] = { at: Date.now(), r: r, ask: !!ask }; return r; });
   };
 
   var CODEC = { hevc: 'HEVC', h265: 'HEVC', h264: 'H.264', avc: 'H.264', av1: 'AV1', vp9: 'VP9', mpeg4: 'MPEG-4', mpeg2video: 'MPEG-2' };

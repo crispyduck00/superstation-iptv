@@ -123,13 +123,21 @@ V.downloads = (function () {
   V.on('progress-sent', function (b) { var r = items.get(b.k); if (r && r.unsent && r.pr && r.pr.at <= b.at) { r.unsent = false; V.idb.set(b.k, r, 'dl'); autoDel(b.k); } });
   function save(r) { items.set(r.k, r); V.idb.set(r.k, r, 'dl'); V.emit('downloads'); }
 
+  function preferred() { return V.deviceSource ? V.deviceSource('download') : ''; }
+  function downloadUrl(k, opts) {
+    var q = [];
+    if (opts.quality) q.push('height=' + opts.quality);
+    if (opts.prefer) q.push('prefer=' + encodeURIComponent(opts.prefer));
+    return '/api/download/' + encodeURIComponent(k) + (q.length ? '?' + q.join('&') : '');
+  }
   function start(it, opts) {
     opts = opts || {};
     if (!S.settings.allowDownloads && !S.profile.admin) return V.toast(V.t('Downloads are turned off on this server.'), { error: true });
     if (it.t === 'live' || it.t === 'show') return V.toast(V.t('Only movies, episodes and audio can be downloaded.'), { error: true });
     if (opts.quality === undefined) return chooser(it);
-    var url = '/api/download/' + encodeURIComponent(it.k) + (opts.quality ? '?height=' + opts.quality : '');
-    var du = opts.quality ? '' : directUrl(it);
+    if (opts.prefer === undefined && (it.t === 'movie' || it.t === 'episode')) opts.prefer = preferred();
+    var url = downloadUrl(it.k, opts);
+    var du = opts.quality || opts.prefer ? '' : directUrl(it);
     // Saving it as a file, in the original quality, in Chrome/Edge: straight from the provider into the file.
     if ((!canStore() || opts.asFile) && du && window.showSaveFilePicker && !opts.quiet) {
       // (A file browsers play is copied as it is: an MP3, WebM, FLAC… keeps its own extension, not ".mp4" on
@@ -160,6 +168,7 @@ V.downloads = (function () {
     }
     var show = V.showOf(it);
     var r = { k: it.k, n: it.n, t: it.t, i: it.i || (show || {}).i || '', sk: it.sk || '', show: show ? show.n : '', s: it.s, e: it.e, et: it.et, d: it.d || 0, pid: S.profile.id, status: 'queued', bytes: 0, size: 0, at: Date.now(), quality: opts.quality || 0, u: du };
+    if (opts.prefer) r.prefer = opts.prefer;
     save(r);
     // (Asked again while it still waits: this choice replaces the waiting one, rather than both going in the queue —
     // the first would download, then the second all over again into the same file.)
@@ -176,6 +185,7 @@ V.downloads = (function () {
    * Downloads; as files, the browser saves them one by one (it may ask once whether this site may save several).
    */
   function startMany(eps, opts) {
+    var prefer = preferred();
     // (Inside the app: this profile's own copies count, not another profile's on this device. As files: nothing to go by.)
     var have = function (k) { var r = items.get(k); return !opts.asFile && r && (!r.pid || r.pid === S.profile.id) && r.status !== 'failed' && r.status !== 'cancelled'; };
     var todo = eps.filter(function (e) { return e && e.k && !have(e.k); });
@@ -188,8 +198,8 @@ V.downloads = (function () {
       var told = false, nextOne = function (ended0, clear) {
         if (!left.length) return V.toast(total > 1 ? V.t('All {total} episodes have been sent to your browser.', { total: total }) : V.t('Sent to your browser.'));
         // (No connection free at its provider: it waits for one, instead of failing at once like all those after it.)
-        if (!clear) return room(left[0].k).then(function (a) { if (a.free !== false) return nextOne(a.ended === undefined ? ended0 : a.ended, true); if (!told) V.toast(V.t('Waiting for a free connection to the provider…')); told = true; setTimeout(function () { nextOne(ended0); }, 10000); });
-        start(left.shift(), { quality: opts.quality, asFile: true, quiet: true });
+        if (!clear) return room(left[0].k, prefer).then(function (a) { if (a.free !== false) return nextOne(a.ended === undefined ? ended0 : a.ended, true); if (!told) V.toast(V.t('Waiting for a free connection to the provider…')); told = true; setTimeout(function () { nextOne(ended0); }, 10000); });
+        start(left.shift(), { quality: opts.quality, prefer: prefer, asFile: true, quiet: true });
         var began = Date.now(), going = false;
         var poll = setInterval(function () {
           if (going) return;
@@ -205,7 +215,7 @@ V.downloads = (function () {
       V.api('/api/downloads/active').then(function (r) { nextOne(r.ended || 0); }, function () { nextOne(0); });
       return;
     }
-    todo.forEach(function (e) { start(e, { quality: opts.quality, quiet: true }); });
+    todo.forEach(function (e) { start(e, { quality: opts.quality, prefer: prefer, quiet: true }); });
     V.toast(V.tn(todo.length, '{count} added to Downloads', '{count} added to Downloads', { count: V.plural(todo.length, 'episode') }) + (eps.length > todo.length ? ' ' + V.t('({n} downloaded already)', { n: (eps.length - todo.length) }) : ''), { action: { label: V.t('View'), fn: function () { V.router.go('#/downloads'); } } });
   }
 
@@ -251,7 +261,7 @@ V.downloads = (function () {
   }
 
   /** Has the title's provider a connection for it? (Asked before it begins: it would take the one somebody is watching with.) */
-  function room(k) { return V.api('/api/downloads/active?k=' + encodeURIComponent(k)).catch(function () { return {}; }); }
+  function room(k, prefer) { return V.api('/api/downloads/active?k=' + encodeURIComponent(k) + (prefer ? '&prefer=' + encodeURIComponent(prefer) : '')).catch(function () { return {}; }); }
   var WAIT = { wait: 1 }, waitT = null;
 
   function pump() {
@@ -305,10 +315,10 @@ V.downloads = (function () {
         });
       });
     };
-    room(r.k).then(function (a) {
+    room(r.k, r.prefer).then(function (a) {
       if (a.free === false) throw WAIT;
       r.wait = false;
-      return fetch('/api/download/' + encodeURIComponent(r.k) + (r.quality ? '?height=' + r.quality : ''), { signal: cur.ac.signal, credentials: 'same-origin' });
+      return fetch(downloadUrl(r.k, r), { signal: cur.ac.signal, credentials: 'same-origin' });
     }).then(function (x) {
       res = x;
       if (!res.ok) return res.json().catch(function () { return {}; }).then(function (j) { throw new Error(j.error || 'HTTP ' + res.status); });
@@ -330,7 +340,7 @@ V.downloads = (function () {
         return (w ? w.abort().catch(function () {}) : Promise.resolve()).then(function () {
           if (e && e.name === 'AbortError' || cur.ac.signal.aborted) { r.status = 'cancelled'; if (active === cur) active = null; if (!cur.removing) return remove(r.k, true); return; }
           // (Its connection was needed by somebody watching: it waits for one, and begins again. 3.0.10)
-          return (e === WAIT ? Promise.resolve({ gave: true }) : room(r.k)).then(function (a) {
+          return (e === WAIT ? Promise.resolve({ gave: true }) : room(r.k, r.prefer)).then(function (a) {
           if (a.gave && !cur.ac.signal.aborted) { r.status = 'queued'; r.wait = true; r.bytes = 0; r.till = Date.now() + 20000; queue.push(r); save(r); return; }
           r.status = 'failed'; r.error = full(e) ? FULL_MSG : e && e.name === 'TypeError' ? V.en('Can’t reach the server.') : (e && e.message) || V.t('unknown error'); // (a connection cut half-way: the browser's own words for it — "network error", "Load failed" — are English, whatever the app's language)
           save(r); // (3.0.10: this stood behind the note above, on its line: a failed download went on showing as downloading, and as "Interrupted" the next day)

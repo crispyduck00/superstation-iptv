@@ -81,6 +81,18 @@ test('copies closest to TMDB’s length first; a title nothing fits says so', { 
       if (!(zero && zero.a && zero.a.length && lone)) await wait(200);
     }
     assert.ok(zero && zero.a && zero.a.length === 1, 'one title, two copies: ' + JSON.stringify(zero));
+    const options = (await api('GET', '/api/library-sources')).body.lists;
+    const b = options.find((l) => l.name === 'B');
+    assert.ok(b);
+    assert.deepStrictEqual(Object.keys(b).sort(), ['id', 'local', 'name']);
+    const pref = await api('POST', '/api/play/sources', { k: zero.k, prefer: b.id });
+    assert.strictEqual(pref.body.sources[0].list, b.id);
+    const fallback = await api('POST', '/api/play/sources', { k: lone.k, prefer: b.id });
+    assert.strictEqual(fallback.body.sources[0].name, 'A');
+    // A fixed download list can't use a different provider if the copy has disappeared.
+    assert.strictEqual((await api('GET', '/api/downloads/active?k=' + lone.k + '&prefer=' + b.id)).status, 409);
+    assert.strictEqual((await api('GET', '/api/download/' + lone.k + '?prefer=' + b.id)).status, 409);
+    assert.strictEqual((await api('GET', '/api/downloads/active?k=' + zero.k + '&prefer=' + b.id)).status, 200);
     assert.strictEqual((await api('PUT', '/api/admin/settings', { tmdbKey: 'testkey' })).status, 200);
 
     // Its page: matched, and the copies looked up (each provider once).

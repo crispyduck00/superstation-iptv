@@ -2558,6 +2558,26 @@ function copyAllowed(prof, it, alt, f) {
 }
 /** A title's copies this profile is offered: the admin's hidden ones out (goodCopies), and those in other languages. */
 const copiesFor = (prof, it) => goodCopies(it).filter((alt) => copyAllowed(prof, it, alt));
+// A device stores only list IDs. Offer names from the viewer's catalogue, without inspecting any streams.
+route('GET', '/api/library-sources', (req, res, p, q, ctx) => {
+  const prof = requireProfile(ctx);
+  const found = new Set(), active = lists.all().filter((l) => l.enabled !== false);
+  const locked = overrides.hasLocks && !overrides.allowed(ctx);
+  for (const it of catalog.items) {
+    if (found.size === active.length) break;
+    if (it.t !== 'movie' && it.t !== 'episode' && it.t !== 'show') continue;
+    if (found.has(it.src) && !it.alts && !it.xts) continue;
+    if (!catalog.visible(prof, it.k) || (locked && overrides.isLocked(it, (x) => catalog.get(x)))) continue;
+    for (const alt of copiesFor(prof, it)) found.add(srcList(it, alt));
+    if (it.t === 'show') for (const x of it.xts || []) if (x.l) found.add(x.l);
+  }
+  return { lists: active.filter((l) => found.has(l.id)).map((l) => ({ id: l.id, name: l.name, local: l.type === 'folder' })) };
+});
+
+// Keep the first viable copy from the chosen list ahead of quality-based tie breakers.
+function preferSource(it, prefer, alt) {
+  return prefer && srcList(it, alt) === prefer ? -1 : 0;
+}
 const copyLook = (f) => (f ? { size: f.size || '', hdr: !!f.hdr, rough: f.rough || '', vc: f.vc || '', ch: f.ch || 0, al: f.al || '', len: f.len || 0, cls: f.cls || '', wrong: f.s >= CopyFit.WRONG } : {});
 /** A copy asked for by number that the profile isn't offered: refused (the player goes on to the next). */
 function requireCopy(ctx, it, alt) {
@@ -2585,7 +2605,8 @@ route('GET', '/api/title/:k/sources', async (req, res, p, q, ctx) => {
   });
   copies = rows.map((r) => r.alt);
   const hr = p9Hooks.rank ? p9Hooks.rank(it) : null;
-  rows.sort((x, y) => (x.wrong - y.wrong) || (!!x.rough - !!y.rough) || (x.d3 - y.d3) || (hr ? hr(x.alt) - hr(y.alt) : 0) || (slowList(srcList(it, x.alt)) - slowList(srcList(it, y.alt))) || (Math.round(x.s * 2) - Math.round(y.s * 2)) || ((SIZE_RANK[y.size] || 0) - (SIZE_RANK[x.size] || 0)) || (copies.indexOf(x.alt) - copies.indexOf(y.alt)));
+  const rank = (x) => preferSource(it, q.get('prefer'), x.alt);
+  rows.sort((x, y) => (x.wrong - y.wrong) || (rank(x) - rank(y)) || (!!x.rough - !!y.rough) || (x.d3 - y.d3) || (hr ? hr(x.alt) - hr(y.alt) : 0) || (slowList(srcList(it, x.alt)) - slowList(srcList(it, y.alt))) || (Math.round(x.s * 2) - Math.round(y.s * 2)) || ((SIZE_RANK[y.size] || 0) - (SIZE_RANK[x.size] || 0)) || (copies.indexOf(x.alt) - copies.indexOf(y.alt)));
   return { d: mm && mm.d ? mm.d : 0, sources: rows.map((r) => { delete r.s; delete r.d3; return r; }) };
 });
 route('POST', '/api/play/sources', async (req, res, p, q, ctx) => {
@@ -2605,6 +2626,7 @@ route('POST', '/api/play/sources', async (req, res, p, q, ctx) => {
   // (the same episode is often an MP4 on one provider and an MKV with Dolby sound on another).
   const caps = b.caps && typeof b.caps === 'object' ? b.caps : null;
   const vodItem = it.t === 'movie' || it.t === 'episode';
+  const rank = (x) => preferSource(it, vodItem && b.prefer, x.alt);
   // (And how long each copy of a film runs, from its provider's info, while that's asked for anyway: the copies that
   // run as long as TMDB's entry go first — the others are likely another film, another cut, or a trailer.)
   const survey = it.t === 'movie' && copies.length > 1 ? surveyCopies(it, 2500).catch(() => {}) : null;
@@ -2672,7 +2694,7 @@ route('POST', '/api/play/sources', async (req, res, p, q, ctx) => {
   const gone = (x) => (copyFailed(it, x.alt) ? 1 : 0);
   const in3d = (x) => (facts.get(x.alt).d3 ? 1 : 0); // (3.0.10: after the flat ones, as they're often the biggest)
   const rough = (x) => (x.q.rough ? 1 : 0), big = (x) => -(SIZE_RANK[x.q.size] || 0);
-  const order = out.slice().sort((x, y) => (x.busy - y.busy) || (!!x.bump.length - !!y.bump.length) || (x.dl - y.dl) || (wrong(x) - wrong(y)) || (rough(x) - rough(y)) || (in3d(x) - in3d(y)) || (hr ? hr(x.alt) - hr(y.alt) : 0) || (gone(x) - gone(y)) || (slowList(x.list) - slowList(y.list)) || (fitRank(x) - fitRank(y)) || (x.mixed - y.mixed) || (x.proxy - y.proxy) || (x.fmt - y.fmt) || (big(x) - big(y)) || (copies.indexOf(x.alt) - copies.indexOf(y.alt)));
+  const order = out.slice().sort((x, y) => (x.busy - y.busy) || (!!x.bump.length - !!y.bump.length) || (x.dl - y.dl) || (wrong(x) - wrong(y)) || (rank(x) - rank(y)) || (rough(x) - rough(y)) || (in3d(x) - in3d(y)) || (hr ? hr(x.alt) - hr(y.alt) : 0) || (gone(x) - gone(y)) || (slowList(x.list) - slowList(y.list)) || (fitRank(x) - fitRank(y)) || (x.mixed - y.mixed) || (x.proxy - y.proxy) || (x.fmt - y.fmt) || (big(x) - big(y)) || (copies.indexOf(x.alt) - copies.indexOf(y.alt)));
   const allBusy = out.every((x) => x.busy);
   // About to start on an account whose films the relay shares: it hears about the new viewer now, not in a few seconds.
   if (!allBusy && out.some((x) => !x.busy && (use.get(x.list) || []).some((c) => c.relayShared))) relayFinished.poke(true);
@@ -3511,12 +3533,22 @@ const dlEnded = new Map(); // profile → how many of its downloads have ended s
 /** Is this title's download one more connection to its provider, and is there one? null: it takes none (a file here, the relay's own copy). */
 const dlSpot = (it, alt, src) => (src.local || (src.whole && relayFinished.joins(it, alt)) ? null : { lid: srcList(it, alt), limit: connLimit(it, alt) });
 const dlStopped = new Set(); // "profile|title": downloads stopped because somebody watching needed the connection
+// A stored download can start much later. Resolve the list again then, after applying the profile's copy rules.
+function downloadCopy(prof, it, q) {
+  const copies = copiesFor(prof, it);
+  const id = q.get('prefer');
+  const alt = q.has('alt') ? copies.find((n) => String(n) === q.get('alt')) :
+    id ? copies.find((n) => srcList(it, n) === id) : copies[0];
+  if (alt === undefined) throw new HttpError(409, 'This title is unavailable from the selected source.');
+  return alt;
+}
 route('GET', '/api/downloads/active', (req, res, p, q, ctx) => {
   const id = requireProfile(ctx).id, out = { n: dlRunning.get(id) || 0, ended: dlEnded.get(id) || 0 };
   // (k: the next one's title. free: false — its provider's connections are all in use, so it waits; gave: it had begun,
   // and was stopped for somebody watching. 3.0.10)
   if (q.get('k')) {
-    const it = item(ctx, String(q.get('k'))), src = inputOf(it, -1), at = src && dlSpot(it, -1, src);
+    const it = item(ctx, String(q.get('k'))), alt = downloadCopy(ctx.profile, it, q);
+    const src = inputOf(it, alt), at = src && dlSpot(it, alt, src);
     out.free = !at || held.room(at.lid, at.limit);
     if (dlStopped.delete(id + '|' + it.k)) out.gave = true;
   }
@@ -3530,12 +3562,13 @@ route('GET', '/api/download/:k', async (req, res, p, q, ctx) => {
   if (settings().allowDownloads === false && !prof.admin) throw new HttpError(403, 'Downloads are turned off.');
   const it = item(ctx, p.k);
   if (it.t === 'live' || it.t === 'show') throw new HttpError(400, 'Only movies, episodes and audio can be downloaded.');
-  const src = inputOf(it, clampInt(q.get('alt'), -1, 99, -1));
+  const alt = downloadCopy(prof, it, q);
+  const src = inputOf(it, alt);
   if (!src) throw new HttpError(404, 'Not found');
   // (3.0.10: it takes one of the provider's connections for as long as it lasts, and nothing knew: on an account of two
   // with somebody watching, the next person was refused, or cut the first one off. Counted now; not begun when all are in
   // use; and it stops when somebody needs its connection to watch and no other copy is free: lib/held.js.)
-  const spot = dlSpot(it, clampInt(q.get('alt'), -1, 99, -1), src);
+  const spot = dlSpot(it, alt, src);
   if (spot && !held.claim(spot.lid, spot.limit, 'download')) throw new HttpError(503, 'Every connection to this provider is in use right now. Try the download again when somebody has stopped watching.');
   if (spot) {
     const free = held.take({ list: spot.lid, kind: 'download', k: it.k, stop: () => { if (dlStopped.size > 500) dlStopped.clear(); dlStopped.add(prof.id + '|' + it.k); log(`Download of “${it.n}” stopped: somebody watching needed the connection to its provider.`); res.destroy(); } });
@@ -3563,7 +3596,7 @@ route('GET', '/api/download/:k', async (req, res, p, q, ctx) => {
     // (Gone while the provider was asked: the abort isn't a server error to log and report — nobody to answer.)
     // (3.0.10: from where it broke off: a browser goes on with a download by itself after the connection dropped, or once
     // it was paused, when the answer has a name — ETag — and takes "from byte N". Hours of a big film were fetched again.)
-    const tagOf = (size) => `"${crypto.createHash('sha1').update(`${it.k}|${q.get('alt') || ''}|${size}`).digest('hex').slice(0, 20)}"`;
+    const tagOf = (size) => `"${crypto.createHash('sha1').update(`${it.k}|${srcList(it, alt)}|${alt}|${size}`).digest('hex').slice(0, 20)}"`;
     const from = /^bytes=(\d+)-$/.exec(String(req.headers.range || '').trim());
     const ask = async (range) => {
       try { return await fetchAny(src.input, { headers: { ...proxy.headers({ h: src.headers }), ...(range ? { Range: `bytes=${range}-` } : {}) }, signal: ac.signal, redirect: 'follow' }); } catch (e) { if (ac.signal.aborted) return null; throw new HttpError(502, `Upstream error: ${(e.cause && e.cause.message) || e.message}`); }

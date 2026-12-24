@@ -619,7 +619,8 @@ PP._sources = function (it, token, opts) {
   var self = this;
   return (location.protocol === 'https:' && /^http:/i.test(it.u || '') && !V.relayOn() ? V.mixedOk(it.u) : Promise.resolve(false)).then(function (mok) {
     self._preReach = null;
-    return V.api('/api/play/sources', { body: { k: it.k, origin: location.origin, caps: V._caps || (V._caps = V.playCaps()), mixedOk: mok || undefined, reach: { ua: navigator.userAgent } } }).then(function (r) {
+    var prefer = (it.t === 'movie' || it.t === 'episode') && V.deviceSource && V.deviceSource('play');
+    return V.api('/api/play/sources', { body: { k: it.k, prefer: prefer || undefined, origin: location.origin, caps: V._caps || (V._caps = V.playCaps()), mixedOk: mok || undefined, reach: { ua: navigator.userAgent } } }).then(function (r) {
       // (How this device can reach the copy that goes first came in the same answer: _planNow uses it instead of asking.)
       // (info null: the provider didn't answer the server. Asking again took as long again, before anything was tried.)
       if (r && r.reach) self._preReach = { k: it.k, alt: r.reach.alt, info: r.reach.info, mok: !!mok, token: token };
