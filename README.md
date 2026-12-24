@@ -234,6 +234,7 @@ At home, plain `http://` is fine. To watch away from home, and for a few things 
   - *The right episode.* Results named for another episode, season or film are left out; the episode's own file is picked out of a whole-season zip by name, and a zip where it can't be told is refused instead of guessed at.
   - *In time.* A file that doesn't fit the video's length isn't used automatically. Where the server may, it listens to a few minutes of the sound, moves the subtitles into time (a fixed offset or another speed), and passes over ones that fit nowhere. The correction is kept for everyone. **Wrong subtitles? → Try others** in the player marks a file wrong for that title. [How it checks, and when it listens](docs/integrations.md#wrong-episode-wrong-timing).
 - **Downloads** for offline viewing in the browser (converted to MP4 when needed), or a plain "Save file". **Casting** to Chromecast, AirPlay (picture and sound: streams the TV can't play as they are are handed over in a form it can) and the Remote Playback API.
+  Pick a **Download source** to save a specific copy. When a list contains only part of a season, the dialog shows how many episodes it can save. A missing selection fails instead of downloading a different file.
 
 ### Finding something to watch
 

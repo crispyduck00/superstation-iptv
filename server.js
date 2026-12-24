@@ -3511,12 +3511,27 @@ const dlEnded = new Map(); // profile → how many of its downloads have ended s
 /** Is this title's download one more connection to its provider, and is there one? null: it takes none (a file here, the relay's own copy). */
 const dlSpot = (it, alt, src) => (src.local || (src.whole && relayFinished.joins(it, alt)) ? null : { lid: srcList(it, alt), limit: connLimit(it, alt) });
 const dlStopped = new Set(); // "profile|title": downloads stopped because somebody watching needed the connection
-route('GET', '/api/downloads/active', (req, res, p, q, ctx) => {
+const downloadSources = require('./lib/download-sources');
+route('GET', '/api/downloads/sources/:k', async (req, res, p, q, ctx) => {
+  const prof = requireProfile(ctx);
+  if (settings().allowDownloads === false && !prof.admin) throw new HttpError(403, 'Downloads are turned off.');
+  const it = await itemAsync(ctx, p.k, q.get('sk'));
+  const series = it.t === 'show';
+  const entries = series ? (await catalog.episodes(it.k)).filter((ep) => {
+    try { return item(ctx, ep.k).sk === it.k; } catch { return false; }
+  }) : [it];
+  return { sources: downloadSources.choices(entries, lists.all(), (x) => copiesFor(prof, x), series) };
+});
+function downloadCopy(prof, it, q) {
+  return downloadSources.resolve(it, copiesFor(prof, it), q.get('source'), q.get('alt'));
+}
+route('GET', '/api/downloads/active', async (req, res, p, q, ctx) => {
   const id = requireProfile(ctx).id, out = { n: dlRunning.get(id) || 0, ended: dlEnded.get(id) || 0 };
   // (k: the next one's title. free: false — its provider's connections are all in use, so it waits; gave: it had begun,
   // and was stopped for somebody watching. 3.0.10)
   if (q.get('k')) {
-    const it = item(ctx, String(q.get('k'))), src = inputOf(it, -1), at = src && dlSpot(it, -1, src);
+    const it = await itemAsync(ctx, String(q.get('k')), q.get('sk')), alt = downloadCopy(ctx.profile, it, q);
+    const src = inputOf(it, alt), at = src && dlSpot(it, alt, src);
     out.free = !at || held.room(at.lid, at.limit);
     if (dlStopped.delete(id + '|' + it.k)) out.gave = true;
   }
@@ -3528,14 +3543,15 @@ route('GET', '/api/download/:k', async (req, res, p, q, ctx) => {
   dlRunning.set(prof.id, (dlRunning.get(prof.id) || 0) + 1);
   res.once('close', () => { const n = (dlRunning.get(prof.id) || 1) - 1; if (n > 0) dlRunning.set(prof.id, n); else dlRunning.delete(prof.id); dlEnded.set(prof.id, (dlEnded.get(prof.id) || 0) + 1); });
   if (settings().allowDownloads === false && !prof.admin) throw new HttpError(403, 'Downloads are turned off.');
-  const it = item(ctx, p.k);
+  const it = await itemAsync(ctx, p.k, q.get('sk'));
+  const alt = downloadCopy(prof, it, q);
   if (it.t === 'live' || it.t === 'show') throw new HttpError(400, 'Only movies, episodes and audio can be downloaded.');
-  const src = inputOf(it, clampInt(q.get('alt'), -1, 99, -1));
+  const src = inputOf(it, alt);
   if (!src) throw new HttpError(404, 'Not found');
   // (3.0.10: it takes one of the provider's connections for as long as it lasts, and nothing knew: on an account of two
   // with somebody watching, the next person was refused, or cut the first one off. Counted now; not begun when all are in
   // use; and it stops when somebody needs its connection to watch and no other copy is free: lib/held.js.)
-  const spot = dlSpot(it, clampInt(q.get('alt'), -1, 99, -1), src);
+  const spot = dlSpot(it, alt, src);
   if (spot && !held.claim(spot.lid, spot.limit, 'download')) throw new HttpError(503, 'Every connection to this provider is in use right now. Try the download again when somebody has stopped watching.');
   if (spot) {
     const free = held.take({ list: spot.lid, kind: 'download', k: it.k, stop: () => { if (dlStopped.size > 500) dlStopped.clear(); dlStopped.add(prof.id + '|' + it.k); log(`Download of “${it.n}” stopped: somebody watching needed the connection to its provider.`); res.destroy(); } });
@@ -3563,7 +3579,7 @@ route('GET', '/api/download/:k', async (req, res, p, q, ctx) => {
     // (Gone while the provider was asked: the abort isn't a server error to log and report — nobody to answer.)
     // (3.0.10: from where it broke off: a browser goes on with a download by itself after the connection dropped, or once
     // it was paused, when the answer has a name — ETag — and takes "from byte N". Hours of a big film were fetched again.)
-    const tagOf = (size) => `"${crypto.createHash('sha1').update(`${it.k}|${q.get('alt') || ''}|${size}`).digest('hex').slice(0, 20)}"`;
+    const tagOf = (size) => `"${crypto.createHash('sha1').update(`${it.k}|${q.get('source') || q.get('alt') || ''}|${size}`).digest('hex').slice(0, 20)}"`;
     const from = /^bytes=(\d+)-$/.exec(String(req.headers.range || '').trim());
     const ask = async (range) => {
       try { return await fetchAny(src.input, { headers: { ...proxy.headers({ h: src.headers }), ...(range ? { Range: `bytes=${range}-` } : {}) }, signal: ac.signal, redirect: 'follow' }); } catch (e) { if (ac.signal.aborted) return null; throw new HttpError(502, `Upstream error: ${(e.cause && e.cause.message) || e.message}`); }

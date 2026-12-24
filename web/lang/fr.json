@@ -1,6 +1,10 @@
 {
   "name": "Français",
   "text": {
+    "Download source": "Source du téléchargement",
+    "Only {n} of {total} episodes are on this source. Only those will download.": "Seuls {n} épisodes sur {total} existent sur cette source. Seuls ceux-ci seront téléchargés.",
+    "Could not load the download sources. Please try again.": "Impossible de charger les sources de téléchargement. Réessayez.",
+    "That download source is no longer available. Choose a source again.": "Cette source de téléchargement est indisponible. Choisissez à nouveau une source.",
     "Skip to content": "Aller au contenu",
     "The first search downloads the public channel, logo and guide lists (several tens of MB); they’re kept for a week.": "La première recherche télécharge les listes publiques de chaînes, de logos et de guides (plusieurs dizaines de Mo)\u00a0; elles sont conservées une semaine.",
     "You’re a guest: these settings last until you leave.": "Vous êtes invité\u00a0: ces réglages restent valables jusqu’à votre départ.",

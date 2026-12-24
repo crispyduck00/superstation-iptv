@@ -123,13 +123,59 @@ V.downloads = (function () {
   V.on('progress-sent', function (b) { var r = items.get(b.k); if (r && r.unsent && r.pr && r.pr.at <= b.at) { r.unsent = false; V.idb.set(b.k, r, 'dl'); autoDel(b.k); } });
   function save(r) { items.set(r.k, r); V.idb.set(r.k, r, 'dl'); V.emit('downloads'); }
 
+  // A list can hold just part of a series. A deliberate choice applies to every file,
+  // including retries. It never silently fills gaps using a different subscription.
+  function sourcePicker(d, it, selection) {
+    if (it.t !== 'movie' && it.t !== 'show' && it.t !== 'episode') return;
+    var action = V.$('.dlg-f .primary', d), which = V.$('[data-which]', d);
+    var field = document.createElement('label');
+    field.className = 'field';
+    field.innerHTML = '<span>' + V.t('Download source') + '</span><select class="input" data-source disabled></select><small class="dim" data-source-note></small>';
+    var pos = V.$('[data-q]', d).closest('label');
+    pos.parentNode.insertBefore(field, pos);
+    var sel = V.$('[data-source]', field), note = V.$('[data-source-note]', field);
+    action.disabled = true;
+    d._downloadRefs = null;
+    V.api('/api/downloads/sources/' + encodeURIComponent(it.k) + (it.sk ? '?sk=' + encodeURIComponent(it.sk) : '')).then(function (data) {
+      var rows = data.sources || [];
+      function update() {
+        var row = rows[+sel.value], current = selection ? selection() : [it];
+        var n = row ? current.filter(function (e) { return !!row.refs[e.k]; }).length : current.length;
+        d._downloadRefs = row ? row.refs : {};
+        note.textContent = n < current.length ? V.t('Only {n} of {total} episodes are on this source. Only those will download.', { n: n, total: current.length }) : '';
+        action.disabled = !n || !rows.length;
+      }
+      var counts = Object.create(null);
+      rows.forEach(function (r) { counts[r.name] = (counts[r.name] || 0) + 1; });
+      sel.innerHTML = '<option value="-1">' + V.t('Automatic') + '</option>' + rows.map(function (r, i) {
+        var label = r.name || V.t('Copy {x}', { x: i + 1 });
+        if (r.name && counts[r.name] > 1) label += ' · ' + V.t('Copy {x}', { x: i + 1 });
+        return '<option value="' + i + '">' + V.esc(label) + '</option>';
+      }).join('');
+      sel.disabled = !rows.length;
+      sel.addEventListener('change', update);
+      if (which) which.addEventListener('change', update);
+      update();
+      if (!rows.length) note.textContent = V.t('No copies to choose from.');
+    }).catch(function () { note.textContent = V.t('Could not load the download sources. Please try again.'); });
+  }
+
+  function sourceArgs(it, ref) {
+    return (ref ? '&source=' + encodeURIComponent(ref) : '') + (it.sk ? '&sk=' + encodeURIComponent(it.sk) : '');
+  }
+
+  function downloadUrl(it, opts) {
+    var q = (opts.quality ? '&height=' + opts.quality : '') + sourceArgs(it, opts.source);
+    return '/api/download/' + encodeURIComponent(it.k) + (q ? '?' + q.slice(1) : '');
+  }
+
   function start(it, opts) {
     opts = opts || {};
     if (!S.settings.allowDownloads && !S.profile.admin) return V.toast(V.t('Downloads are turned off on this server.'), { error: true });
     if (it.t === 'live' || it.t === 'show') return V.toast(V.t('Only movies, episodes and audio can be downloaded.'), { error: true });
     if (opts.quality === undefined) return chooser(it);
-    var url = '/api/download/' + encodeURIComponent(it.k) + (opts.quality ? '?height=' + opts.quality : '');
-    var du = opts.quality ? '' : directUrl(it);
+    var url = downloadUrl(it, opts);
+    var du = opts.quality || opts.source ? '' : directUrl(it);
     // Saving it as a file, in the original quality, in Chrome/Edge: straight from the provider into the file.
     if ((!canStore() || opts.asFile) && du && window.showSaveFilePicker && !opts.quiet) {
       // (A file browsers play is copied as it is: an MP3, WebM, FLAC… keeps its own extension, not ".mp4" on
@@ -160,6 +206,7 @@ V.downloads = (function () {
     }
     var show = V.showOf(it);
     var r = { k: it.k, n: it.n, t: it.t, i: it.i || (show || {}).i || '', sk: it.sk || '', show: show ? show.n : '', s: it.s, e: it.e, et: it.et, d: it.d || 0, pid: S.profile.id, status: 'queued', bytes: 0, size: 0, at: Date.now(), quality: opts.quality || 0, u: du };
+    if (opts.source) r.source = opts.source;
     save(r);
     // (Asked again while it still waits: this choice replaces the waiting one, rather than both going in the queue —
     // the first would download, then the second all over again into the same file.)
@@ -177,6 +224,7 @@ V.downloads = (function () {
    */
   function startMany(eps, opts) {
     // (Inside the app: this profile's own copies count, not another profile's on this device. As files: nothing to go by.)
+    var refs = opts.refs || {};
     var have = function (k) { var r = items.get(k); return !opts.asFile && r && (!r.pid || r.pid === S.profile.id) && r.status !== 'failed' && r.status !== 'cancelled'; };
     var todo = eps.filter(function (e) { return e && e.k && !have(e.k); });
     if (!todo.length) return V.toast(V.t('Those are all downloaded already.'));
@@ -188,8 +236,9 @@ V.downloads = (function () {
       var told = false, nextOne = function (ended0, clear) {
         if (!left.length) return V.toast(total > 1 ? V.t('All {total} episodes have been sent to your browser.', { total: total }) : V.t('Sent to your browser.'));
         // (No connection free at its provider: it waits for one, instead of failing at once like all those after it.)
-        if (!clear) return room(left[0].k).then(function (a) { if (a.free !== false) return nextOne(a.ended === undefined ? ended0 : a.ended, true); if (!told) V.toast(V.t('Waiting for a free connection to the provider…')); told = true; setTimeout(function () { nextOne(ended0); }, 10000); });
-        start(left.shift(), { quality: opts.quality, asFile: true, quiet: true });
+        if (!clear) return room(left[0], refs[left[0].k]).then(function (a) { if (a.free !== false) return nextOne(a.ended === undefined ? ended0 : a.ended, true); if (!told) V.toast(V.t('Waiting for a free connection to the provider…')); told = true; setTimeout(function () { nextOne(ended0); }, 10000); });
+        var next = left.shift();
+        start(next, { quality: opts.quality, source: refs[next.k], asFile: true, quiet: true });
         var began = Date.now(), going = false;
         var poll = setInterval(function () {
           if (going) return;
@@ -205,7 +254,7 @@ V.downloads = (function () {
       V.api('/api/downloads/active').then(function (r) { nextOne(r.ended || 0); }, function () { nextOne(0); });
       return;
     }
-    todo.forEach(function (e) { start(e, { quality: opts.quality, quiet: true }); });
+    todo.forEach(function (e) { start(e, { quality: opts.quality, source: refs[e.k], quiet: true }); });
     V.toast(V.tn(todo.length, '{count} added to Downloads', '{count} added to Downloads', { count: V.plural(todo.length, 'episode') }) + (eps.length > todo.length ? ' ' + V.t('({n} downloaded already)', { n: (eps.length - todo.length) }) : ''), { action: { label: V.t('View'), fn: function () { V.router.go('#/downloads'); } } });
   }
 
@@ -220,9 +269,14 @@ V.downloads = (function () {
       eps.forEach(function (e) { if (seasons.indexOf(e.s) < 0) seasons.push(e.s); });
       var unwatched = eps.filter(function (e) { var pr = V.progressOf(e.k); return !(pr && pr.w); });
       var cur = season !== undefined && seasons.indexOf(season) >= 0 ? season : seasons[0];
+      function selectedEpisodes(d) {
+        var w = V.$('[data-which]', d).value;
+        return w === 'all' ? eps : w === 'new' ? unwatched : eps.filter(function (e) { return 's' + e.s === w; });
+      }
       var opt = function (v, label, n, sel) { return '<option value="' + v + '"' + (sel ? ' selected' : '') + '>' + V.esc(label) + ' (' + V.plural(n, 'episode') + ')</option>'; };
       V.dialog({
         title: V.t('Download “{n}”', { n: show.n }),
+        onOpen: function (d) { sourcePicker(d, show, function () { return selectedEpisodes(d); }); },
         body: '<label class="field"><span>' + V.t('Episodes') + '</span><select class="input" data-which>' +
             seasons.map(function (s) { return opt('s' + s, s ? V.t('Season {s}', { s: s }) : V.t('Specials'), eps.filter(function (e) { return e.s === s; }).length, s === cur); }).join('') +
             (unwatched.length && unwatched.length < eps.length ? opt('new', V.t('Not watched yet'), unwatched.length) : '') +
@@ -231,9 +285,11 @@ V.downloads = (function () {
           (stored ? '<label class="check"><input type="checkbox" data-file><span>' + V.t('Save as files on this device instead of inside the app') + '</span></label>' : '<p class="dim small">' + V.t('This address isn’t secure (https), so each episode is saved as an MP4 file. On https they can be kept inside the app for offline watching.') + '</p>') +
           '<p class="dim small">' + V.t('They download one at a time. You can keep watching meanwhile; Downloads shows how far along they are.') + '</p>',
         actions: [{ label: V.t('Cancel') }, { label: V.t('Download'), primary: true, fn: function (d) {
-          var w = V.$('[data-which]', d).value, q = +V.$('[data-q]', d).value, f = V.$('[data-file]', d);
-          var pick = w === 'all' ? eps : w === 'new' ? unwatched : eps.filter(function (e) { return 's' + e.s === w; });
-          startMany(pick.slice().sort(function (a, b) { return (a.s - b.s) || (a.e - b.e); }), { quality: q, asFile: !stored || (f && f.checked) });
+          var refs = d._downloadRefs, q = +V.$('[data-q]', d).value, f = V.$('[data-file]', d);
+          if (refs === null) return false;
+          var pick = selectedEpisodes(d);
+          if (refs && Object.keys(refs).length) pick = pick.filter(function (e) { return refs[e.k]; });
+          startMany(pick.slice().sort(function (a, b) { return (a.s - b.s) || (a.e - b.e); }), { quality: q, refs: refs, asFile: !stored || (f && f.checked) });
         } }],
       });
     }, function (e) { V.toast(V.t('Couldn’t get the episodes: {message}', { message: V.tm(e.message) }), { error: true }); });
@@ -243,15 +299,16 @@ V.downloads = (function () {
     var stored = canStore();
     V.dialog({
       title: V.t('Download “{n}”', { n: it.n }),
+      onOpen: function (d) { sourcePicker(d, it); },
       body: '<label class="field"><span>' + V.t('Quality') + '</span><select class="input" data-q><option value="0">' + V.t('Original') + '</option><option value="1080">1080p</option><option value="720" selected>' + V.t('720p (smaller)') + '</option><option value="480">' + V.t('480p (smallest)') + '</option></select></label>' +
         (stored ? '<label class="check"><input type="checkbox" data-file><span>' + V.t('Save as a file on this device instead of inside the app') + '</span></label>' : '<p class="dim small">' + V.t('This address isn’t secure (https), so the video is saved as an MP4 file you open with any player. On https it can be kept inside the app for offline watching.') + '</p>') +
         '<p class="dim small">' + V.t('In the original quality it comes straight from the provider when it allows that (converted to MP4 in this browser if needed); otherwise, and for the smaller sizes, the server fetches and converts it.') + '</p>',
-      actions: [{ label: V.t('Cancel') }, { label: V.t('Download'), primary: true, fn: function (d) { var q = +V.$('[data-q]', d).value; var f = V.$('[data-file]', d); start(it, { quality: q, asFile: !stored || (f && f.checked) }); } }],
+      actions: [{ label: V.t('Cancel') }, { label: V.t('Download'), primary: true, fn: function (d) { var q = +V.$('[data-q]', d).value; var f = V.$('[data-file]', d); if (d._downloadRefs === null) return false; start(it, { quality: q, source: (d._downloadRefs || {})[it.k], asFile: !stored || (f && f.checked) }); } }],
     });
   }
 
   /** Has the title's provider a connection for it? (Asked before it begins: it would take the one somebody is watching with.) */
-  function room(k) { return V.api('/api/downloads/active?k=' + encodeURIComponent(k)).catch(function () { return {}; }); }
+  function room(it, ref) { return V.api('/api/downloads/active?k=' + encodeURIComponent(it.k) + sourceArgs(it, ref)).catch(function () { return {}; }); }
   var WAIT = { wait: 1 }, waitT = null;
 
   function pump() {
@@ -305,10 +362,10 @@ V.downloads = (function () {
         });
       });
     };
-    room(r.k).then(function (a) {
+    room(r, r.source).then(function (a) {
       if (a.free === false) throw WAIT;
       r.wait = false;
-      return fetch('/api/download/' + encodeURIComponent(r.k) + (r.quality ? '?height=' + r.quality : ''), { signal: cur.ac.signal, credentials: 'same-origin' });
+      return fetch(downloadUrl(r, r), { signal: cur.ac.signal, credentials: 'same-origin' });
     }).then(function (x) {
       res = x;
       if (!res.ok) return res.json().catch(function () { return {}; }).then(function (j) { throw new Error(j.error || 'HTTP ' + res.status); });
@@ -330,7 +387,7 @@ V.downloads = (function () {
         return (w ? w.abort().catch(function () {}) : Promise.resolve()).then(function () {
           if (e && e.name === 'AbortError' || cur.ac.signal.aborted) { r.status = 'cancelled'; if (active === cur) active = null; if (!cur.removing) return remove(r.k, true); return; }
           // (Its connection was needed by somebody watching: it waits for one, and begins again. 3.0.10)
-          return (e === WAIT ? Promise.resolve({ gave: true }) : room(r.k)).then(function (a) {
+          return (e === WAIT ? Promise.resolve({ gave: true }) : room(r, r.source)).then(function (a) {
           if (a.gave && !cur.ac.signal.aborted) { r.status = 'queued'; r.wait = true; r.bytes = 0; r.till = Date.now() + 20000; queue.push(r); save(r); return; }
           r.status = 'failed'; r.error = full(e) ? FULL_MSG : e && e.name === 'TypeError' ? V.en('Can’t reach the server.') : (e && e.message) || V.t('unknown error'); // (a connection cut half-way: the browser's own words for it — "network error", "Load failed" — are English, whatever the app's language)
           save(r); // (3.0.10: this stood behind the note above, on its line: a failed download went on showing as downloading, and as "Interrupted" the next day)
