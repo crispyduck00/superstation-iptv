@@ -106,6 +106,7 @@ const { Held } = require('./lib/held');
 const P = require('./lib/parse');
 const { xmlEsc, fmtTime, moreTags } = require('./lib/xmltv');
 const { readText, HttpError, sendJSON, sendText, readBody, readJSON, isUrl, clampInt, log, isGuestId, wireStatus, dropComments } = require('./lib/util');
+const { sendOriginal } = require('./lib/original-file');
 const { ErrorReports, scrub } = require('./lib/errors');
 const { makeRelay, testRelay, testRelayProxy, newSecret, relayDownloads, updateRelay, bundledRelay, playId, acctId, relayCfg, relayWire, pushRelaySettings, clearRelay } = require('./lib/streamrelay');
 const frontLink = require('./lib/front'); // (telling the front when this server is about to stop)
@@ -3530,6 +3531,13 @@ route('GET', '/api/download/:k', async (req, res, p, q, ctx) => {
   if (settings().allowDownloads === false && !prof.admin) throw new HttpError(403, 'Downloads are turned off.');
   const it = item(ctx, p.k);
   if (it.t === 'live' || it.t === 'show') throw new HttpError(400, 'Only movies, episodes and audio can be downloaded.');
+  if (q.has('original')) {
+    if (q.get('original') !== '1' || !['movie', 'episode'].includes(it.t) || q.has('height') || q.has('audio') || q.has('audioLang')) {
+      throw new HttpError(400, 'An original file keeps its size and all its tracks.');
+    }
+    const alt = q.has('alt') ? q.get('alt') : '-1';
+    if (!/^(?:-1|0|[1-9]\d?)$/.test(alt) || !copiesFor(prof, it).includes(+alt)) throw new HttpError(403, 'That copy is unavailable.');
+  }
   const src = inputOf(it, clampInt(q.get('alt'), -1, 99, -1));
   if (!src) throw new HttpError(404, 'Not found');
   // (3.0.10: it takes one of the provider's connections for as long as it lasts, and nothing knew: on an account of two
@@ -3542,6 +3550,7 @@ route('GET', '/api/download/:k', async (req, res, p, q, ctx) => {
     if (res.destroyed || res.closed) free(); else res.once('close', free);
   }
   const safe = it.n.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').trim().slice(0, 120) || 'video';
+  if (q.has('original')) return sendOriginal(src, req, res, safe, { fetchAny, proxy });
   const height = clampInt(q.get('height'), 0, 2160, 0);
   const pr = await media.probe(src.input, { headers: src.headers });
   if (!pr) throw new HttpError(502, 'Couldn’t read the video.');

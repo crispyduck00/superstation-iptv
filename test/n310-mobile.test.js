@@ -107,6 +107,33 @@ test('a new version waits for a film started, a letter typed or a dialog opened 
   assert.deepStrictEqual(await run(null, { page: 'multiview' }), [0, 1], 'four channels at once are being watched too');
 });
 
+test('Original file saves movies and episodes as files even on a device with private storage', async () => {
+  const { V, S, w } = page(['downloads.js'], () => ({ body: { free: true } }),
+    { w: { isSecureContext: true, FileSystemFileHandle: Object.assign(function () {}, { prototype: { createWritable() {} } }) } });
+  w.navigator.storage = { getDirectory: async () => { throw new Error('Unexpected storage request'); } };
+  S.settings = { allowDownloads: true }; S.profile = { id: 'one' };
+  const urls = [];
+  w.document.createElement = () => ({ click() { urls.push(this.href); }, remove() {} });
+  V.dialog = (opts) => {
+    const d = node(), q = d.querySelector('[data-q]');
+    assert.match(opts.body, /value="original"/);
+    q.value = '720';
+    opts.onOpen(d);
+    assert.equal(d.querySelector('[data-original-info]').hidden, true);
+    q.value = 'original'; q.fire('change');
+    assert.equal(d.querySelector('[data-converted]').hidden, true);
+    d.querySelector('[data-which]').value = 'all';
+    opts.actions[1].fn(d);
+  };
+  V.downloads.start({ t: 'movie', n: 'Film', k: 'of1' });
+  V.loadEpisodes = async () => [{ t: 'episode', n: 'Pilot', k: 'of2', s: 1, e: 1 }];
+  V.progressOf = () => null;
+  V.downloads.chooseSeries({ t: 'show', n: 'Show', k: 'show' });
+  await tick(10);
+  assert.deepStrictEqual(urls, ['/api/download/of1?original=1', '/api/download/of2?original=1']);
+  assert.strictEqual(V.downloads.list().length, 0);
+});
+
 test('a download that fails is shown and kept as failed, not as still downloading', async () => {
   const kept = {}, fail = { ok: false, status: 502, json: async () => ({ error: 'The provider refused.' }) };
   const { V, S, w } = page(['downloads.js'], (m, p) => (/^\/api\/download\//.test(p) ? { raw: fail } : { body: {} }),
