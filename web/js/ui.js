@@ -365,7 +365,10 @@ V.cardsMoveOn = function () {
   V.$$('#view section.row').forEach(function (sec) { if (sec._tick) sec._tick(); });
 };
 V.hrefOf = function (it) {
-  if (it.t === 'movie' || it.t === 'show') return '#/title/' + encodeURIComponent(it.k);
+  if (it.t === 'movie' || it.t === 'show') {
+    var source = V.librarySource && V.librarySource(it);
+    return '#/title/' + encodeURIComponent(it.k) + (source ? '?source=' + encodeURIComponent(source) : '');
+  }
   if (it.t === 'episode') return '#/title/' + encodeURIComponent(it.sk || it.k);
   return '#/channel/' + encodeURIComponent(it.k);
 };

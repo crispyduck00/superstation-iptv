@@ -487,6 +487,7 @@ button.rn-row:hover, a.rn-row:hover { background: rgba(255,255,255,.08); }
 .lib-chip { cursor: pointer; font: inherit; font-size: .9rem; }
 .lib-sort { display: flex; align-items: center; gap: .5rem; font-size: .9rem; color: var(--dim); }
 .lib-sort .input { width: auto; }
+.lib-source .input { max-width: min(16rem, 55vw); text-overflow: ellipsis; }
 .lib-body { display: flex; gap: .6rem; align-items: flex-start; }
 .lib-body .grid-host { flex: 1; min-width: 0; }
 .lib-az { position: sticky; top: calc(var(--top) + .8rem); display: flex; flex-direction: column; align-items: center; gap: 1px; flex: none; width: 1.7rem; }

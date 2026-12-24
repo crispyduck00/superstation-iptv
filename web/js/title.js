@@ -30,6 +30,9 @@ V.route('title', function (view, r) {
   if (!it) { view.innerHTML = V.empty(V.t('Not found'), V.t('It may have been removed from the lists.'), '<div class="btn-row empty-acts"><a class="btn" href="#/search">' + V.t('Search') + '</a><a class="btn" href="#/home">' + V.t('Home') + '</a></div>'); return; }
   if (it.t === 'episode') it = V.showOf(it) || it;
   var isShow = it.t === 'show';
+  var source = r.q && r.q.get('source');
+  // Keep the filtered episode list (including a whole-season download) out of the shared show cache.
+  if (source && isShow) it = Object.assign({}, it, { _eps: [] });
   // (Light catalogue: a film's stream address fetched while its page is read, so Play doesn't wait for it.)
   if (!isShow && it.lz && !it.u && V.fetchAddresses) V.fetchAddresses([it.k]).catch(function () {});
   var p = V.progressOf(it.k);
@@ -120,7 +123,7 @@ V.route('title', function (view, r) {
     var bar = function (pct) { return pct > 0 && pct < 1 ? '<span class="tp-bar" aria-hidden="true"><i style="width:' + Math.round(pct * 100) + '%"></i></span>' : ''; };
     if (isShow) {
       var rp = V.resumePoint(it, eps || []);
-      if (rp.ep && V.warmPlay) V.warmPlay(rp.ep);
+      if (!source && rp.ep && V.warmPlay) V.warmPlay(rp.ep);
       var pe = rp.ep ? V.progressOf(rp.ep.k) : null;
       // (It says which episode: "Play S1:E1", "Resume S2:E4".)
       var rpl = rp.label; if (rp.ep && rpl === V.t('Play')) rpl = V.t('Play {ep}', { ep: V.epLabel(rp.ep) });
@@ -129,7 +132,7 @@ V.route('title', function (view, r) {
       if (pe && !pe.w && pe.d && pe.p > 20) html += '<span class="tp-left">' + V.esc(V.fmtLeft(pe.d - pe.p)) + (rp.ep.et ? ' ' + V.t('in “{et}”', { et: V.esc(rp.ep.et) }) : '') + '</span>';
     } else {
       var resume = p && !p.w && p.p > 20;
-      if (V.warmPlay) V.warmPlay(it);
+      if (!source && V.warmPlay) V.warmPlay(it);
       html += '<button class="btn primary lg tp-play" data-a="play">' + V.icon('play') + '<span class="tp-pl"><span>' + (resume ? V.t('Resume') + (p.d ? ' · ' + V.esc(V.fmtLeft(p.d - p.p)) : '') : V.t('Play') + (it.d ? ' · ' + V.esc(V.fmtLen(it.d)) : '')) + '</span>' + bar(resume ? V.pctOf(it.k) : 0) + '</span></button>';
       if (resume) html += '<button class="btn lg" data-a="restart">' + V.icon('restart') + ' ' + V.t('From the start') + '</button>';
     }
@@ -155,7 +158,7 @@ V.route('title', function (view, r) {
     if (srcs && V.sourcesSummary) V.sourcesSummary(it, V.$('.tp-src-t', view));
     if (had) { var back = V.$('.tp-acts [data-a="' + had + '"]', view); if (back) back.focus({ preventScroll: true }); }
   };
-  drawActs(S.epsByShow.get(it.k));
+  drawActs(source ? [] : S.epsByShow.get(it.k));
 
   // (The episode list's "Season" download: that season chosen in the dialog.)
   var dlSeason = V.$('[data-a=dlseason]', view);
@@ -226,7 +229,13 @@ V.route('title', function (view, r) {
   var reveal = function () { if (revealed) return; revealed = true; clearTimeout(revealT); if (info) info.classList.remove('tp-wait'); };
   var revealT = setTimeout(reveal, 1500);
   if (info) info.classList.add('tp-wait');
-  (V.itemData ? V.itemData(it.k, true) : V.api('/api/item/' + encodeURIComponent(it.k))).then(function (d) {
+  (source ? V.api('/api/item/' + encodeURIComponent(it.k) + '?source=' + encodeURIComponent(source)) :
+    V.itemData ? V.itemData(it.k, true) : V.api('/api/item/' + encodeURIComponent(it.k))).then(function (d) {
+    if (source) {
+      var badge = V.$('.tp-kind', view);
+      badge.insertAdjacentHTML('beforeend', ' · <a class="chip on" href="#/title/' + encodeURIComponent(it.k) + '" aria-label="' +
+        V.t('Remove filter: {c}', { c: V.esc(d.libraryName || V.t('Local media')) }) + '">' + V.esc(d.libraryName || V.t('Local media')) + V.icon('x') + '</a>');
+    }
     Object.keys(d).forEach(function (k) { if (d[k] && !it[k] && ['bd', 'gn', 'c', 'y', 'r', 'd'].indexOf(k) >= 0) it[k] = d[k]; });
     meta(d);
     if (d.bd) { var img = V.$('.tp-bg img', view); if (img) { img.src = d.bd; img.classList.remove('blur'); } else V.$('.tp-bg', view).innerHTML = '<img src="' + V.esc(d.bd) + '" alt="" referrerpolicy="no-referrer">'; V.$('.tp-hero', view).classList.remove('no-bd'); }
@@ -387,7 +396,10 @@ V.route('title', function (view, r) {
   function drawBookmarks() {
     var bs = V.$('.tp-bm', view);
     if (!bs) return;
-    var bms = S.data.bookmarks.filter(function (b) { var x = V.entry(b.k); return b.k === it.k || (x && x.sk === it.k); });
+    var bms = S.data.bookmarks.filter(function (b) {
+      var x = V.entry(b.k);
+      return b.k === it.k || (x && x.sk === it.k && (!source || (it._eps || []).some(function (e) { return e.k === b.k; })));
+    });
     if (!bms.length) { bs.hidden = true; if (!isShow) showTab('bm', false); return; }
     bs.hidden = false;
     // In order (by episode, then time); bookmarks with nothing to say but the time sit side by side.

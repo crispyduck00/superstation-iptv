@@ -202,6 +202,8 @@ At home, plain `http://` is fine. To watch away from home, and for a few things 
 
 ## Features
 
+In **Movies** or **Series**, choose **Source** to browse one list, or **Local media** to see all media folders together. A title appears if any of its available copies match. Open a filtered series to see its matching episodes and download just those episodes from a season. Clear the source on the title page or choose **All sources** in the grid to return to the whole catalogue. The filter controls browsing, and the player still offers the title’s available copies.
+
 ### Watching
 
 ![The player showing stream info: playback Direct, 1280×720, straight from the provider](docs/screenshots/stream-info.jpg)

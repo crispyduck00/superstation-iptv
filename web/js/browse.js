@@ -102,7 +102,40 @@ var LIB_OPEN = { top: 1, net: 1, genre: 1, prov: 1 };
 var LIB_FIRST = { net: 6, genre: 8 }; // (open kinds with many: the biggest few, then "All 84")
 var LETTERS = '#ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
-function vodPage(view, r, type, title) {
+// A filtered grid carries its source to the title, never to an unrelated recommendation.
+V.librarySource = function (it) {
+  var hash = location.hash || '', i = hash.indexOf('?');
+  if (i < 0) return '';
+  var path = hash.slice(0, i);
+  if (path !== '#/movies' && path !== '#/series' &&
+      (!it || path !== '#/title/' + encodeURIComponent(it.sk || it.k))) return '';
+  return new URLSearchParams(hash.slice(i + 1)).get('source') || '';
+};
+
+function sourceOptions(lists, source) {
+  var options = [['', V.t('All sources')]];
+  if (lists.some(function (l) { return l.local; })) options.push(['@local', V.t('Local media')]);
+  lists.forEach(function (l) { options.push([l.id, l.name]); });
+  if (source && !options.some(function (o) { return o[0] === source; })) options.push([source, V.t('Source unavailable')]);
+  return options.map(function (o) {
+    return '<option value="' + V.esc(o[0]) + '"' + (o[0] === source ? ' selected' : '') + '>' + V.esc(o[1]) + '</option>';
+  }).join('');
+}
+
+function vodPage(view, r, type, title, library) {
+  var source = r.q.get('source') || '';
+  if (source && !library) {
+    var hash = location.hash;
+    view.innerHTML = '<div class="spinner"></div>';
+    V.api('/api/library-sources?type=' + type + '&source=' + encodeURIComponent(source)).then(function (data) {
+      if (hash === location.hash) vodPage(view, r, type, title, data);
+    }, function (e) {
+      if (hash === location.hash) view.innerHTML = V.empty(V.t('Source unavailable'), V.esc(V.tm(e.message)), '<a class="btn" href="#/' + r.name + '">' + V.t('Clear filters') + '</a>');
+    });
+    return;
+  }
+  var keys = library ? new Set(library.keys) : null;
+  var matches = function (it) { return keys.has(it.k); };
   var all = type === 'movie' ? S.movies : S.shows;
   var noun = (type === 'movie' ? V.t('Movies') : V.t('Series')).toLowerCase(), noun1 = type === 'movie' ? 'movie' : 'series', nounN = type === 'movie' ? 'movies' : 'series'; // (noun: in the app's language — "All movies", "No series are…")
   var g = r.q.get('g') || '';
@@ -116,6 +149,9 @@ function vodPage(view, r, type, title) {
   if ((sort === 'imdb' || sort === 'rt') && !S.settings.mdblistLibrary) sort = 'default'; // (a saved IMDb / RT sort, once those aren't offered)
   var smart = V.smart && V.smart.on();
   var groups = V.groupList(type);
+  if (keys) groups = groups.map(function (group) {
+    return Object.assign({}, group, { items: group.items.filter(matches) });
+  }).filter(function (group) { return group.items.length || group.name === g; });
   var mine = forYouGroups(type);
   var mineCur = mine.filter(function (x) { return x.v === g; })[0] || null;
   var chart = g.indexOf('tr:') === 0; // (TMDB's charts: in their own order)
@@ -124,7 +160,7 @@ function vodPage(view, r, type, title) {
   var dec = r.q.get('dec') || '', minR = +(r.q.get('rmin') || 0), maxLen = +(r.q.get('len') || 0);
   // 2.9: the page opens on rows (what you're in the middle of, My List, picks, the biggest categories), each with
   // "See all"; "All movies" (?all=1), a category, a filter or a sort is the grid of every title, as before.
-  var landing = !g && !genre && !dec && !minR && !maxLen && !r.q.get('sort') && !r.q.get('all');
+  var landing = !source && !g && !genre && !dec && !minR && !maxLen && !r.q.get('sort') && !r.q.get('all');
   var decOk = function (x) {
     if (!dec) return true;
     if (!x.y) return false;
@@ -139,12 +175,12 @@ function vodPage(view, r, type, title) {
   var base = mineCur ? mineCur.items() : g ? V.groupItems(type, g) : genre ? (sGenre ? V.groupItems(type, genre) : (S.genres.get(genre) || []).filter(function (x) { return x.t === type; })) : all;
   // (The page of rows shows none of these in order: it's not sorted for that — a third of a second on a TV, for nothing.)
   var sorted = landing ? base : mineCur ? (sortBy === 'rank' ? base : V.sortItems(base, sortBy)) : V.browseMemo('sort|' + type + '|' + g + '|' + genre + '|' + sortBy + (chart ? '|' + V.smart.trendAt() : ''), function () { return sortBy === 'rank' ? base : V.sortItems(base, sortBy); });
-  var inCat = sorted.filter(function (x) { return !hidden.has(x.k) && (!g || mineCur || V.inGroup(x, g)); });
+  var inCat = sorted.filter(function (x) { return (!keys || matches(x)) && !hidden.has(x.k) && (!g || mineCur || V.inGroup(x, g)); });
   var items = !genre && !dec && !minR && !maxLen ? inCat : inCat.filter(function (x) { return genreOk(x) && decOk(x) && (!minR || (x.r || 0) >= minR) && lenOk(x); });
   if (chart && V.smart) V.smart.loadTrend();
   if (g === '__recs' && !S.recs && V.loadRecs) V.loadRecs().then(function () { if (S.recs && document.body.dataset.page === r.name && new URLSearchParams(location.hash.split('?')[1] || '').get('g') === '__recs') V.router.refresh(); });
   var setQ = function (k, v) { var q = new URLSearchParams(r.q); if (v) q.set(k, v); else q.delete(k); V.router.go('#/' + r.name + (q.toString() ? '?' + q : ''), true); };
-  var hrefG = function (v) { var q = new URLSearchParams(); if (v) q.set('g', v); var s2 = r.q.get('sort'); if (s2) q.set('sort', s2); return '#/' + r.name + (q.toString() ? '?' + q : ''); };
+  var hrefG = function (v) { var q = new URLSearchParams(); if (source) q.set('source', source); if (v) q.set('g', v); var s2 = r.q.get('sort'); if (s2) q.set('sort', s2); return '#/' + r.name + (q.toString() ? '?' + q : ''); };
   // Categories chosen lately (the phone's quick picks).
   var recentKey = 'libRecent.' + type, recent = V.ls.get(recentKey, []) || [];
   if (g && recent[0] !== g) { recent = [g].concat(recent.filter(function (x) { return x !== g; })).slice(0, 6); V.ls.set(recentKey, recent); }
@@ -158,7 +194,7 @@ function vodPage(view, r, type, title) {
   groups.forEach(function (x) { var k = x.kind || 'prov'; if (!byKind[k]) { byKind[k] = []; kinds.push(k); } byKind[k].push(x); });
   var kindName = function (k) { return smart ? V.smart.kindName(k) || V.t('More') : V.t('Categories'); };
   var open = V.ls.get('libOpen.' + type, {}) || {};
-  var mineN = mine.map(function (x) { return x.v === '__recs' && !S.recs ? '' : x.items().length; });
+  var mineN = mine.map(function (x) { return x.v === '__recs' && !S.recs ? '' : keys ? x.items().filter(matches).length : x.items().length; });
   var kindHtml = function (k) {
       var list = byKind[k], has = curGroup && (curGroup.kind || 'prov') === k;
       var isOpen = open[k] !== undefined ? !!open[k] : !!(LIB_OPEN[k] || has);
@@ -167,7 +203,7 @@ function vodPage(view, r, type, title) {
       return '<div class="lib-kind" data-kind="' + V.esc(k) + '"><button type="button" class="grp-h lib-kh" aria-expanded="' + isOpen + '" data-kind-t="' + V.esc(k) + '"><span>' + V.esc(kindName(k)) + '</span><small>' + list.length + '</small>' + V.icon('next', 'lib-chev') + '</button>' +
         (isOpen ? shown.map(function (x) { return item(x.name, x.label, x.items.length); }).join('') + (shown.length < list.length ? '<button type="button" class="grp lib-all" data-all="' + V.esc(k) + '"><span>' + V.t('All {count}', { count: list.length }) + '</span></button>' : '') : '') + '</div>';
   };
-  var rail = item('', V.t('All {noun}', { noun: noun }), all.length) +
+  var rail = item('', V.t('All {noun}', { noun: noun }), keys ? all.filter(matches).length : all.length) +
     '<div class="grp-h">' + V.t('For you') + '</div>' + mine.map(function (x, i) { return item(x.v, x.l, mineN[i]); }).join('') +
     kinds.map(kindHtml).join('');
 
@@ -185,7 +221,7 @@ function vodPage(view, r, type, title) {
       var n = {};
       for (var i = 0; i < inCat.length; i++) { var sc = inCat[i].sc || []; for (var j = 0; j < sc.length; j++) if (sc[j].indexOf('g:') === 0) n[sc[j]] = (n[sc[j]] || 0) + 1; }
       groups.forEach(function (x) { if (x.kind === 'genre' && n[x.name] && x.name !== g) out.push({ name: x.name, label: x.label, n: n[x.name] }); });
-    } else if (mineCur) {
+    } else if (mineCur || source) {
       var gc = {};
       for (var k = 0; k < inCat.length; k++) { var gn = inCat[k].gn || []; for (var m = 0; m < gn.length; m++) gc[gn[m]] = (gc[gn[m]] || 0) + 1; }
       Object.keys(gc).forEach(function (name) { out.push({ name: name, label: name, n: gc[name] }); });
@@ -194,7 +230,7 @@ function vodPage(view, r, type, title) {
     }
     return out.sort(function (a, b) { return a.label.localeCompare(b.label); });
   };
-  var genres = mineCur ? genresOf() : V.browseMemo('genres|' + type + '|' + g + '|' + smart + '|' + inCat.length, genresOf);
+  var genres = mineCur || source ? genresOf() : V.browseMemo('genres|' + type + '|' + g + '|' + smart + '|' + inCat.length, genresOf);
   var DEC = [['', V.t('Any year')], ['new', V.t('Last 2 years')], ['2020', '2020s'], ['2010', '2010s'], ['2000', '2000s'], ['1990', '1990s'], ['1980', '1980s'], ['1970', '1970s'], ['old', V.t('Before 1970')]];
   var RAT = [['', V.t('Any rating')], ['6', '★ 6+'], ['7', '★ 7+'], ['8', '★ 8+']];
   var LEN = [['', V.t('Any length')], ['90', V.t('Under 1½ hours')], ['100', V.t('Under 1 h 40')], ['120', V.t('Under 2 hours')], ['-150', V.t('Long (2½ h+)')]];
@@ -216,7 +252,7 @@ function vodPage(view, r, type, title) {
     return m ? m.l : gg ? gg.label : V.smart && V.smart.isId(x) ? V.smart.label(x, type) : x;
   };
   var chipLink = function (href, l, on, n) { return '<a class="chip lib-c' + (on ? ' on' : '') + '" href="' + href + '"' + (on ? ' aria-current="page"' : '') + '>' + V.esc(l) + (n ? ' <small>' + n.toLocaleString(V.locale) + '</small>' : '') + '</a>'; };
-  var allHref = (function () { var q = new URLSearchParams(); q.set('all', '1'); var s2 = r.q.get('sort'); if (s2) q.set('sort', s2); return '#/' + r.name + '?' + q; })();
+  var allHref = (function () { var q = new URLSearchParams(); if (source) q.set('source', source); q.set('all', '1'); var s2 = r.q.get('sort'); if (s2) q.set('sort', s2); return '#/' + r.name + '?' + q; })();
   var listed = {};
   var catChips = chipLink('#/' + r.name, V.t('Featured'), landing) + chipLink(allHref, V.t('All {noun}', { noun: noun }), !landing && !g && !genre, 0) +
     mine.map(function (x, i) { listed[x.v] = 1; return mineN[i] ? chipLink(hrefG(x.v), x.l, x.v === g) : ''; }).join('') +
@@ -229,7 +265,8 @@ function vodPage(view, r, type, title) {
     '<div class="lib-main">' +
     '<header class="lib-h"><h1>' + V.esc(landing ? title : label) + '</h1><span class="lib-count dim">' + (landing ? V.plural(all.length, noun1, nounN) : filtered ? V.t('{count} of {count2}', { count: items.length.toLocaleString(V.locale), count2: V.plural(inCat.length, noun1, nounN) }) : V.plural(items.length, noun1, nounN)) + '</span></header>' + catBtn +
     '<div class="lib-tools">' + chips.map(function (c) { return '<button type="button" class="chip on lib-chip" data-unf="' + c[0] + '" aria-label="' + V.t('Remove filter: {c}', { c: V.esc(c[1]) }) + '">' + V.esc(c[1]) + V.icon('x') + '</button>'; }).join('') +
-    '<button type="button" class="chip lib-addf" data-addf>' + V.icon('plus') + ' ' + V.t('Filter') + '</button>' + (filtered ? '<button type="button" class="linkish" data-clear-f>' + V.t('Clear filters') + '</button>' : '') + '<span class="sp"></span>' +
+    '<label class="lib-sort lib-source"' + (library ? '' : ' hidden') + '><span aria-hidden="true">' + V.t('Source') + '</span><select class="input" data-f="source" aria-label="' + V.t('Source') + '">' + (library ? sourceOptions(library.lists, source) : '') + '</select></label>' +
+    '<button type="button" class="chip lib-addf" data-addf>' + V.icon('plus') + ' ' + V.t('Filter') + '</button>' + (filtered || source ? '<button type="button" class="linkish" data-clear-f>' + V.t('Clear filters') + '</button>' : '') + '<span class="sp"></span>' +
     '<label class="lib-sort"><span aria-hidden="true">' + V.t('Sort') + '</span><select class="input" data-f="sort" aria-label="' + V.t('Sort') + '">' + SORTS.map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === sort ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></label>' +
     (canPin ? '<button class="btn sm" data-pin-g>' + V.icon('pin') + ' ' + V.t('Pin to Home') + '</button>' : '') +
     '<a class="btn sm lib-trailers" href="#/trailers?t=' + (type === 'show' ? 'show' : 'movie') + '">' + V.icon('film') + ' ' + V.t('Trailers') + '</a></div>' +
@@ -286,10 +323,16 @@ function vodPage(view, r, type, title) {
   };
 
   // ---- filters
+  var picker = V.$('[data-f="source"]', view);
+  if (!library && picker && V.api) V.api('/api/library-sources').then(function (data) {
+    if (!data.lists.length) return;
+    picker.innerHTML = sourceOptions(data.lists, '');
+    picker.parentNode.hidden = false;
+  }).catch(function () {});
   V.$$('[data-f]', view).forEach(function (s) { s.onchange = function () { if (s.dataset.f === 'sort') V.ls.set('sort.' + type, s.value); setQ(s.dataset.f, s.value === 'default' ? '' : s.value); }; });
   V.$$('[data-unf]', view).forEach(function (b) { b.onclick = function () { setQ(b.dataset.unf, ''); }; });
   var cf = V.$('[data-clear-f]', view);
-  if (cf) cf.onclick = function () { var q = new URLSearchParams(r.q); ['genre', 'dec', 'rmin', 'len'].forEach(function (k) { q.delete(k); }); V.router.go('#/' + r.name + (q.toString() ? '?' + q : ''), true); };
+  if (cf) cf.onclick = function () { var q = new URLSearchParams(r.q); ['genre', 'dec', 'rmin', 'len', 'source'].forEach(function (k) { q.delete(k); }); V.router.go('#/' + r.name + (q.toString() ? '?' + q : ''), true); };
   V.$('[data-addf]', view).onclick = function () {
     var sel = function (k, lbl, opts, cur) { return '<label class="field"><span>' + lbl + '</span><select class="input" data-ff="' + k + '">' + opts.map(function (o) { return '<option value="' + V.esc(o[0]) + '"' + (String(o[0]) === String(cur || '') ? ' selected' : '') + '>' + V.esc(o[1]) + '</option>'; }).join('') + '</select></label>'; };
     V.dialog({ title: V.t('Filter'), body: '<div class="lib-ff">' +
@@ -303,7 +346,7 @@ function vodPage(view, r, type, title) {
   };
   var pin = V.$('[data-pin-g]', view);
   if (pin) pin.onclick = function () { var id = type + '|' + g; if (S.data.home.pinned.indexOf(id) < 0) { S.data.home.pinned.push(id); V.saveHome(); } V.toast(V.t('Pinned to your home page')); };
-  if (!all.length) { V.$('.grid-host', view).innerHTML = V.empty(V.t('No {title} yet', { title: title.toLowerCase() }), V.t('None of the lists have any, or your language settings hide them.'), '<div class="btn-row empty-acts"><a class="btn" href="#/settings">' + V.t('Language settings') + '</a></div>'); return; }
+  if (!source && !all.length) { V.$('.grid-host', view).innerHTML = V.empty(V.t('No {title} yet', { title: title.toLowerCase() }), V.t('None of the lists have any, or your language settings hide them.'), '<div class="btn-row empty-acts"><a class="btn" href="#/settings">' + V.t('Language settings') + '</a></div>'); return; }
   if (landing) { landingRows(V.$('.grid-host', view), type, title, noun, mine, groups, hrefG, allHref, hidden); return; }
   var grid = V.grid(V.$('.grid-host', view), items, { empty: mineCur ? mineCur.empty : V.t('Nothing matches.') });
 

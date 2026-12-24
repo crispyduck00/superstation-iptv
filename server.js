@@ -1401,13 +1401,32 @@ route('GET', '/api/addresses', (req, res, p, q, ctx) => {
   }
   return { items };
 });
+function librarySourcesFor(ctx) {
+  const profile = requireProfile(ctx);
+  const filter = catalog.filterFor(profile);
+  const locked = overrides.hasLocks && !overrides.allowed(ctx);
+  return require('./lib/library-sources')({
+    lists: lists.all(), catalog, admin: profile.admin, listOf: srcList, copies: (it) => copiesFor(profile, it),
+    visible: (it) => (it.t === 'episode' || filter.test(it)) && !(locked && overrides.isLocked(it, (k) => catalog.get(k))),
+  });
+}
+route('GET', '/api/library-sources', (req, res, p, q, ctx) => {
+  const type = q.get('type') || 'movie';
+  if (!['movie', 'show'].includes(type)) throw new HttpError(400, 'Unknown content type.');
+  return librarySourcesFor(ctx).browse(type, q.get('source'));
+});
 route('GET', '/api/item/:k', async (req, res, p, q, ctx) => {
   const prof = requireProfile(ctx);
   let it = item(ctx, p.k);
+  const source = q.get('source');
+  const library = source && librarySourcesFor(ctx);
+  if (source && !library.includes(it, source)) throw new HttpError(404, 'That isn’t available.');
   // (The provider's own details of a film, the first time it's opened: not waited for long when TMDB's are here
   // already — a slow provider held the whole page up. What it sends is kept, for next time.)
   const had = tmdb.meta.data.m[it.k];
-  it = await Promise.race([catalog.details(it.k), new Promise((r) => setTimeout(r, had && had.at ? 1200 : 4000, null).unref())]) || it;
+  if (!library || !library.isLocal(source)) {
+    it = await Promise.race([catalog.details(it.k), new Promise((r) => setTimeout(r, had && had.at ? 1200 : 4000, null).unref())]) || it;
+  }
   const have = tmdb.meta.data.m[it.k];
   if (tmdb.enabled() && (it.t === 'movie' || it.t === 'show') && !(have && have.at && have.v === 2)) {
     try { const m = await tmdb.details(it); applyMeta(it, m); } catch {}
@@ -1415,7 +1434,8 @@ route('GET', '/api/item/:k', async (req, res, p, q, ctx) => {
   const mt = tmdb.map.data.m[it.k];
   const out = { ...Catalog.compact(it), plot: it.plot || '', cast: it.cast || '', dir: it.dir || '', tr: it.tr || '', poster: it.poster || '', markers: it.t === 'episode' || it.t === 'movie' ? markers.get(it.k) : null, col: it.col || 0, fixed: !!(mt && mt.manual) };
   if (it.t === 'show') {
-    const eps = await catalog.episodes(it.k).catch((e) => { out.epsError = 'The provider didn’t send the episodes just now.'; log(`Episodes of “${it.n}”: ${e.message}`); return []; });
+    const all = library && library.isLocal(source) ? library.episodes(it) : await catalog.episodes(it.k).catch((e) => { out.epsError = 'The provider didn’t send the episodes just now.'; log(`Episodes of “${it.n}”: ${e.message}`); return []; });
+    const eps = library ? all.filter((ep) => library.includes(ep, source)) : all;
     // Each episode's own details from TMDB (titles, plots, pictures, air dates): fetched now when they aren't here
     // yet (a few seconds at most; otherwise they're there next time).
     if (eps.length && tmdb.enabled() && settings().tmdbEpisodes !== 'off') {
@@ -1423,8 +1443,9 @@ route('GET', '/api/item/:k', async (req, res, p, q, ctx) => {
       await Promise.race([tmdb.episodes(it, { seasons }).catch(() => null), new Promise((r) => setTimeout(r, 4000))]);
     }
     out.episodes = withEpisodeMeta(it, eps.filter((e) => goodCopies(e).length).map((e) => ({ ...Catalog.compact(e), plot: (e.plot || '').slice(0, 400) })));
-    Object.assign(out, comingEpisodes(it, eps));
+    if (!library) Object.assign(out, comingEpisodes(it, eps));
   }
+  if (library) out.libraryName = library.name(source);
   if (it.sk) { const show = catalog.get(it.sk); if (show) out.show = { k: show.k, n: show.n, i: show.logo || '' }; }
   // Others in the household who watched it.
   out.watchedBy = accounts.profiles.filter((x) => x.id !== prof.id && userdata.of(x.id).data.history.some((h) => h.k === it.k || h.sk === it.k)).map((x) => x.id);
