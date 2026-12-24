@@ -223,17 +223,20 @@ V.downloads = (function () {
       var opt = function (v, label, n, sel) { return '<option value="' + v + '"' + (sel ? ' selected' : '') + '>' + V.esc(label) + ' (' + V.plural(n, 'episode') + ')</option>'; };
       V.dialog({
         title: V.t('Download “{n}”', { n: show.n }),
+        onOpen: V.serverDownloads.picker,
         body: '<label class="field"><span>' + V.t('Episodes') + '</span><select class="input" data-which>' +
             seasons.map(function (s) { return opt('s' + s, s ? V.t('Season {s}', { s: s }) : V.t('Specials'), eps.filter(function (e) { return e.s === s; }).length, s === cur); }).join('') +
             (unwatched.length && unwatched.length < eps.length ? opt('new', V.t('Not watched yet'), unwatched.length) : '') +
             (seasons.length > 1 ? opt('all', V.t('The whole series'), eps.length) : '') + '</select></label>' +
           '<label class="field"><span>' + V.t('Quality') + '</span><select class="input" data-q><option value="0">' + V.t('Original') + '</option><option value="1080">1080p</option><option value="720" selected>' + V.t('720p (smaller)') + '</option><option value="480">' + V.t('480p (smallest)') + '</option></select></label>' +
-          (stored ? '<label class="check"><input type="checkbox" data-file><span>' + V.t('Save as files on this device instead of inside the app') + '</span></label>' : '<p class="dim small">' + V.t('This address isn’t secure (https), so each episode is saved as an MP4 file. On https they can be kept inside the app for offline watching.') + '</p>') +
-          '<p class="dim small">' + V.t('They download one at a time. You can keep watching meanwhile; Downloads shows how far along they are.') + '</p>',
+          '<div data-device-only>' + (stored ? '<label class="check"><input type="checkbox" data-file><span>' + V.t('Save as files on this device instead of inside the app') + '</span></label>' : '<p class="dim small">' + V.t('This address isn’t secure (https), so each episode is saved as an MP4 file. On https they can be kept inside the app for offline watching.') + '</p>') +
+          '<p class="dim small">' + V.t('They download one at a time. You can keep watching meanwhile; Downloads shows how far along they are.') + '</p></div>',
         actions: [{ label: V.t('Cancel') }, { label: V.t('Download'), primary: true, fn: function (d) {
           var w = V.$('[data-which]', d).value, q = +V.$('[data-q]', d).value, f = V.$('[data-file]', d);
           var pick = w === 'all' ? eps : w === 'new' ? unwatched : eps.filter(function (e) { return 's' + e.s === w; });
-          startMany(pick.slice().sort(function (a, b) { return (a.s - b.s) || (a.e - b.e); }), { quality: q, asFile: !stored || (f && f.checked) });
+          pick = pick.slice().sort(function (a, b) { return (a.s - b.s) || (a.e - b.e); });
+          if (V.serverDownloads.selected(d)) return V.serverDownloads.add(d, pick, show.k);
+          startMany(pick, { quality: q, asFile: !stored || (f && f.checked) });
         } }],
       });
     }, function (e) { V.toast(V.t('Couldn’t get the episodes: {message}', { message: V.tm(e.message) }), { error: true }); });
@@ -243,10 +246,14 @@ V.downloads = (function () {
     var stored = canStore();
     V.dialog({
       title: V.t('Download “{n}”', { n: it.n }),
+      onOpen: function (d) { if (it.t === 'movie' || it.t === 'episode') V.serverDownloads.picker(d); },
       body: '<label class="field"><span>' + V.t('Quality') + '</span><select class="input" data-q><option value="0">' + V.t('Original') + '</option><option value="1080">1080p</option><option value="720" selected>' + V.t('720p (smaller)') + '</option><option value="480">' + V.t('480p (smallest)') + '</option></select></label>' +
-        (stored ? '<label class="check"><input type="checkbox" data-file><span>' + V.t('Save as a file on this device instead of inside the app') + '</span></label>' : '<p class="dim small">' + V.t('This address isn’t secure (https), so the video is saved as an MP4 file you open with any player. On https it can be kept inside the app for offline watching.') + '</p>') +
-        '<p class="dim small">' + V.t('In the original quality it comes straight from the provider when it allows that (converted to MP4 in this browser if needed); otherwise, and for the smaller sizes, the server fetches and converts it.') + '</p>',
-      actions: [{ label: V.t('Cancel') }, { label: V.t('Download'), primary: true, fn: function (d) { var q = +V.$('[data-q]', d).value; var f = V.$('[data-file]', d); start(it, { quality: q, asFile: !stored || (f && f.checked) }); } }],
+        '<div data-device-only>' + (stored ? '<label class="check"><input type="checkbox" data-file><span>' + V.t('Save as a file on this device instead of inside the app') + '</span></label>' : '<p class="dim small">' + V.t('This address isn’t secure (https), so the video is saved as an MP4 file you open with any player. On https it can be kept inside the app for offline watching.') + '</p>') +
+        '<p class="dim small">' + V.t('In the original quality it comes straight from the provider when it allows that (converted to MP4 in this browser if needed); otherwise, and for the smaller sizes, the server fetches and converts it.') + '</p></div>',
+      actions: [{ label: V.t('Cancel') }, { label: V.t('Download'), primary: true, fn: function (d) {
+        if (V.serverDownloads.selected(d)) return V.serverDownloads.add(d, [it], it.sk);
+        var q = +V.$('[data-q]', d).value; var f = V.$('[data-file]', d); start(it, { quality: q, asFile: !stored || (f && f.checked) });
+      } }],
     });
   }
 
@@ -402,6 +409,7 @@ V.downloads = (function () {
 })();
 
 V.route('downloads', function (view) {
+  var server = V.serverDownloads.queue();
   // The title and progress of one row (what changes while it downloads).
   var rowBody = function (r) {
     var pct = r.size ? r.bytes / r.size : 0;
@@ -437,6 +445,7 @@ V.route('downloads', function (view) {
           '<button class="icon-btn" data-d="del" aria-label="' + V.t('Delete download') + '">' + V.icon('trash') + '</button></li>';
       }).join('') + '</ul>' : V.empty(V.t('No downloads'), V.t('Use {icon} on a film, an episode or a series (a season, or all of it) to watch it without a connection.', { icon: V.icon('download', 'tiny') }), '', 'download')) +
       '<label class="check"><input type="checkbox" data-auto' + (V.pref('autoDeleteWatched') ? ' checked' : '') + '><span>' + V.t('Delete downloads automatically once watched') + '</span></label>';
+    if (server) view.insertBefore(server.el, view.firstElementChild.nextSibling);
     usage();
     var auto = V.$('[data-auto]', view);
     if (auto) auto.onchange = function (e) { V.setPref('autoDeleteWatched', e.target.checked); };
@@ -450,5 +459,5 @@ V.route('downloads', function (view) {
     else V.confirm(V.t('Delete this download from this device?'), { ok: V.t('Delete'), danger: true }).then(function (ok) { if (ok) V.downloads.remove(k); });
   });
   var off = V.on('downloads', V.throttle(draw, 500));
-  V.pageCleanup = off;
+  V.pageCleanup = function () { off(); if (server) server.stop(); };
 });

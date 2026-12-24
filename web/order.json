@@ -69,6 +69,7 @@
     "keymap.js",
     "palette.js",
     "dvr.js",
+    "server-downloads.js",
     "easy.js",
     "settingsnav.js",
     "guest.js",

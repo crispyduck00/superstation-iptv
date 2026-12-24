@@ -1044,10 +1044,11 @@ async function itemAsync(ctx, k, sk) {
 // (Integrations add their own flags: subtitles — see lib/routes-p5.js.)
 let p5Public = () => ({});
 let p8Public = () => ({}); // (event channels: lib/routes-p8.js)
+let serverDownloads;
 function publicSettings() {
   const s = settings();
   return {
-    ...p5Public(), ...p8Public(),
+    ...p5Public(), ...p8Public(), serverDownloads: !!(serverDownloads && serverDownloads.enabled()),
     brand: s.brand, routing: s.routing, allowDownloads: s.allowDownloads !== false, allowParties: s.allowParties !== false,
     off: Object.fromEntries(AREAS.filter((a) => s.off && s.off[a] === true).map((a) => [a, true])),
     ffmpeg: media.available, tmdb: !!s.tmdbKey, mdblist: !!s.mdblistKey, mdblistLibrary: !!s.mdblistKey && s.mdblistLibrary !== false && mdblist.count() > 0, version: cfg.version, defaultLangs: s.defaultLangs, showUnknownLang: s.showUnknownLang !== false,
@@ -5398,6 +5399,10 @@ reports.install({ route, requireAdmin, readBody, HttpError, clientIp });
 
 // [routes:p11] Screen time and bedtime for profiles (enforced on the server), the profile's default remote buttons.
 const p11 = require('./lib/routes-p11')({ route, routes, requireProfile, requireAdmin, readJSON, HttpError, D, accounts, hub, media, social, tuner: p4.outputs });
+serverDownloads = require('./lib/server-downloads').install({
+  route, requireProfile, requireAdmin, readObj, D, accounts, media, lists, settings, item, itemAsync,
+  inputOf, copiesFor, dlSpot, held, L, changed: () => hub.toAll('settings', publicSettings()),
+});
 require('./lib/routes-p12')({ route, requireProfile, requireAdmin, readJSON, D, catalog: () => catalog, epg, chanShift, inputOf, srcList, connLimit, listUsage, accounts, hub, media, lists, item, hooks: dvrHooks, userdata, overrides, starting: () => catalogReady, relayExtra: (id) => relayFinished.extra(id), held });
 // [routes:p10] Home rows from TMDB lists, the Wishlist and new-arrival alerts, and "Your viewing".
 const p10 = require('./lib/routes-p10')({ route, requireProfile, requireAdmin, readJSON, D, userdata, accounts, hub, tmdb, mdblist, catalog: () => catalog, areaOff });
@@ -6022,6 +6027,7 @@ process.on('unhandledRejection', (e) => { console.error('Unhandled promise rejec
     .then(() => {
       catalogIn();
       catalogReady = null;
+      serverDownloads.start();
       detailsIn.then(() => epg.load());
       lists.startScheduler();
       // The saved catalogue was out of date: the lists it doesn't know are read, then it's built again (once the
