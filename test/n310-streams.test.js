@@ -443,6 +443,53 @@ test('a file that couldn’t be written whole isn’t left behind, taking the la
   } finally { [fs.writeFileSync, fs.promises.writeFile] = was; [console.error, console.warn] = saw; clearTimeout(f._timer); clearTimeout(s._timer); f._fails = 0; JsonFile.all.delete(f); s.dirty.clear(); }
 });
 
+test('download audio follows a language across episodes and avoids commentary unless specifically picked', () => {
+  const { downloadAudio } = require('../lib/download-audio');
+  const choose = (tracks, opts) => downloadAudio(tracks.map((t, i) => ({ i, ...t })), opts, (codec) => codec !== 'ac4');
+  const de = { lang: 'deu' }, en = { lang: 'eng' }, side = { lang: 'ger', side: true }, pref = { audioLang: 'de' };
+  assert.strictEqual(choose([en, de], pref).audioTrack, 1);
+  assert.strictEqual(choose([{ lang: 'ger' }, en], pref).audioTrack, 0);
+  assert.strictEqual(choose([side, en, de], pref).audioTrack, 2);
+  assert.strictEqual(choose([side, en], pref).audioTrack, 1);
+  assert.strictEqual(choose([side, en], { audio: 0 }).audioTrack, 0);
+  assert.strictEqual(choose([en, { ...de, codec: 'ac4' }], pref).audioTrack, 0);
+  assert.strictEqual(choose([en, de], {}).audioTrack, 0);
+  assert.ok(choose([{ codec: 'ac4' }], pref).noAudio);
+});
+
+test('an original MP4 download keeps all tracks by default and just the chosen one on request', { skip: !hasFfmpeg && 'no ffmpeg', timeout: 120000 }, async () => {
+  const dir = tmp(), library = path.join(dir, 'library'), film = path.join(library, 'A film (2019).mp4');
+  fs.mkdirSync(library);
+  const made = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=10', '-f', 'lavfi', '-i', 'sine=frequency=440', '-f', 'lavfi', '-i', 'sine=frequency=660',
+    '-map', '0:v', '-map', '1:a', '-map', '2:a', '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=deu', '-t', '2', '-c:v', 'libx264', '-c:a', 'aac', film]);
+  assert.strictEqual(made.status, 0, String(made.stderr));
+  const password = require('crypto').randomUUID(), pin = String(require('crypto').randomInt(100000, 1000000));
+  const a = await server(path.join(dir, 'data'), { SITE_PASSWORD: password });
+  try {
+    await a.req('POST', '/api/login', { password });
+    await a.req('POST', '/api/profiles', { name: 'Alex', pin });
+    const me = (await a.req('GET', '/api/boot')).json.profiles[0];
+    await a.req('POST', `/api/profiles/${me.id}/select`, { pin });
+    await a.req('POST', '/api/admin/lists', { type: 'folder', folders: [library] });
+    let k;
+    assert.ok(await until(async () => { const c = (await a.req('GET', '/api/catalog')).json; k = c?.items?.[0]?.k; return k; }, 30000));
+    const get = async (q) => {
+      const r = await a.raw('GET', '/api/download/' + k + q);
+      assert.strictEqual(r.status, 200);
+      return Buffer.from(await r.arrayBuffer());
+    };
+    assert.ok((await get('')).equals(fs.readFileSync(film)));
+    for (const [q, lang] of [['?audio=0', 'eng'], ['?audio=1', 'deu'], ['?height=480&audioLang=de', 'deu']]) {
+      const input = await get(q);
+      const pr = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name:stream_tags=language', '-of', 'json', 'pipe:0'], { input });
+      assert.strictEqual(pr.status, 0, String(pr.stderr));
+      const tracks = JSON.parse(pr.stdout).streams;
+      assert.deepStrictEqual(tracks.map((t) => t.codec_name), ['h264', 'aac']);
+      assert.strictEqual(tracks[1].tags.language, lang);
+    }
+  } finally { a.stop(); }
+});
+
 test('a download broken off goes on from where it was, when it’s still the same file', { skip: !hasFfmpeg && 'no ffmpeg', timeout: 240000 }, async () => {
   const dir = tmp(), http = require('http'), film = path.join(dir, 'f.mp4');
   spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=128x96:rate=10', '-f', 'lavfi', '-i', 'sine', '-t', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', film]);

@@ -107,6 +107,56 @@ test('a new version waits for a film started, a letter typed or a dialog opened 
   assert.deepStrictEqual(await run(null, { page: 'multiview' }), [0, 1], 'four channels at once are being watched too');
 });
 
+test('download audio inspects tracks only on request and sends even track zero through the server', async () => {
+  const { V, S, w, calls } = page(['downloads.js'], () => ({ body: { audio: [{ i: 0, title: '<title>', codec: 'aac' }] } }));
+  S.boot = { languages: [{ code: 'de', name: 'German' }] }; S.settings = { allowDownloads: true }; S.profile = { id: 'p' };
+  V.pref = () => 'de'; V.trackName = (t) => t.title;
+  const d = node('dialog'), sel = d.querySelector('[data-audio]'), paths = [];
+  sel.insertBefore = (group) => { sel.group = group; };
+  let opts;
+  V.dialog = (o) => { opts = o; o.onOpen(d); };
+  w.document.createElement = (tag) => {
+    const n = node(tag);
+    n.click = () => paths.push(n.href);
+    return n;
+  };
+  V.downloads.start({ t: 'movie', n: 'Film', k: 'some/key', u: 'https://example.test/a.mp4' });
+  assert.match(opts.body, /value="de">German/);
+  assert.strictEqual(calls.length, 0);
+  d.querySelector('[data-tracks]').onclick();
+  await tick(5);
+  assert.strictEqual(calls[0][1], '/api/probe/some%2Fkey');
+  assert.match(sel.group.children[0].textContent, /<title>/);
+  sel.value = '0';
+  d.querySelector('[data-q]').value = '0';
+  opts.actions[1].fn(d);
+  assert.deepStrictEqual(paths, ['/api/download/some%2Fkey?audio=0']);
+});
+
+test('a season saved inside the app keeps its audio choice in the queue, including on retry', async () => {
+  const { V, S, w, calls } = page(['downloads.js'], (m, p) => (/^\/api\/download\//.test(p) ? { status: 502, body: { error: 'Offline' } } : { body: {} }),
+    { w: { isSecureContext: true, FileSystemFileHandle: Object.assign(function () {}, { prototype: { createWritable() {} } }) } });
+  S.boot = { languages: [{ code: 'de', name: 'German' }] }; S.settings = { allowDownloads: true }; S.profile = { id: 'p' };
+  w.navigator.storage = { getDirectory: async () => ({ removeEntry: async () => {} }) };
+  V.idb = { set() {} }; V.pref = () => 'de'; V.showOf = V.progressOf = () => null;
+  V.loadEpisodes = async () => [2, 1].map((e) => ({ t: 'episode', k: 'ep' + e, n: 'Episode ' + e, s: 1, e }));
+  let opts;
+  V.dialog = (o) => { opts = o; };
+  V.downloads.chooseSeries({ n: 'Show' });
+  await tick();
+  assert.doesNotMatch(opts.body, /data-tracks/);
+  const d = node('dialog');
+  d.querySelector('[data-which]').value = 's1';
+  d.querySelector('[data-audio]').value = 'de';
+  d.querySelector('[data-q]').value = '480';
+  opts.actions[1].fn(d);
+  await tick(5);
+  V.downloads.retry('ep1');
+  await tick(5);
+  const saved = calls.map((c) => c[1]).filter((p) => p.startsWith('/api/download/'));
+  assert.deepStrictEqual(saved, [1, 2, 1].map((n) => '/api/download/ep' + n + '?height=480&audioLang=de'));
+});
+
 test('a download that fails is shown and kept as failed, not as still downloading', async () => {
   const kept = {}, fail = { ok: false, status: 502, json: async () => ({ error: 'The provider refused.' }) };
   const { V, S, w } = page(['downloads.js'], (m, p) => (/^\/api\/download\//.test(p) ? { raw: fail } : { body: {} }),

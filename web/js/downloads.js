@@ -123,13 +123,21 @@ V.downloads = (function () {
   V.on('progress-sent', function (b) { var r = items.get(b.k); if (r && r.unsent && r.pr && r.pr.at <= b.at) { r.unsent = false; V.idb.set(b.k, r, 'dl'); autoDel(b.k); } });
   function save(r) { items.set(r.k, r); V.idb.set(r.k, r, 'dl'); V.emit('downloads'); }
 
+  function downloadUrl(k, opts) {
+    var q = [];
+    if (opts.quality) q.push('height=' + opts.quality);
+    if (opts.audio != null) q.push('audio=' + encodeURIComponent(opts.audio));
+    else if (opts.audioLang) q.push('audioLang=' + encodeURIComponent(opts.audioLang));
+    return '/api/download/' + encodeURIComponent(k) + (q.length ? '?' + q.join('&') : '');
+  }
+
   function start(it, opts) {
     opts = opts || {};
     if (!S.settings.allowDownloads && !S.profile.admin) return V.toast(V.t('Downloads are turned off on this server.'), { error: true });
     if (it.t === 'live' || it.t === 'show') return V.toast(V.t('Only movies, episodes and audio can be downloaded.'), { error: true });
     if (opts.quality === undefined) return chooser(it);
-    var url = '/api/download/' + encodeURIComponent(it.k) + (opts.quality ? '?height=' + opts.quality : '');
-    var du = opts.quality ? '' : directUrl(it);
+    var url = downloadUrl(it.k, opts);
+    var du = opts.quality || opts.audio != null || opts.audioLang ? '' : directUrl(it);
     // Saving it as a file, in the original quality, in Chrome/Edge: straight from the provider into the file.
     if ((!canStore() || opts.asFile) && du && window.showSaveFilePicker && !opts.quiet) {
       // (A file browsers play is copied as it is: an MP3, WebM, FLAC… keeps its own extension, not ".mp4" on
@@ -160,6 +168,8 @@ V.downloads = (function () {
     }
     var show = V.showOf(it);
     var r = { k: it.k, n: it.n, t: it.t, i: it.i || (show || {}).i || '', sk: it.sk || '', show: show ? show.n : '', s: it.s, e: it.e, et: it.et, d: it.d || 0, pid: S.profile.id, status: 'queued', bytes: 0, size: 0, at: Date.now(), quality: opts.quality || 0, u: du };
+    if (opts.audio != null) r.audio = opts.audio;
+    if (opts.audioLang) r.audioLang = opts.audioLang;
     save(r);
     // (Asked again while it still waits: this choice replaces the waiting one, rather than both going in the queue —
     // the first would download, then the second all over again into the same file.)
@@ -189,7 +199,7 @@ V.downloads = (function () {
         if (!left.length) return V.toast(total > 1 ? V.t('All {total} episodes have been sent to your browser.', { total: total }) : V.t('Sent to your browser.'));
         // (No connection free at its provider: it waits for one, instead of failing at once like all those after it.)
         if (!clear) return room(left[0].k).then(function (a) { if (a.free !== false) return nextOne(a.ended === undefined ? ended0 : a.ended, true); if (!told) V.toast(V.t('Waiting for a free connection to the provider…')); told = true; setTimeout(function () { nextOne(ended0); }, 10000); });
-        start(left.shift(), { quality: opts.quality, asFile: true, quiet: true });
+        start(left.shift(), { quality: opts.quality, audioLang: opts.audioLang, asFile: true, quiet: true });
         var began = Date.now(), going = false;
         var poll = setInterval(function () {
           if (going) return;
@@ -205,11 +215,54 @@ V.downloads = (function () {
       V.api('/api/downloads/active').then(function (r) { nextOne(r.ended || 0); }, function () { nextOne(0); });
       return;
     }
-    todo.forEach(function (e) { start(e, { quality: opts.quality, quiet: true }); });
+    todo.forEach(function (e) { start(e, { quality: opts.quality, audioLang: opts.audioLang, quiet: true }); });
     V.toast(V.tn(todo.length, '{count} added to Downloads', '{count} added to Downloads', { count: V.plural(todo.length, 'episode') }) + (eps.length > todo.length ? ' ' + V.t('({n} downloaded already)', { n: (eps.length - todo.length) }) : ''), { action: { label: V.t('View'), fn: function () { V.router.go('#/downloads'); } } });
   }
 
-  /** A series' Download: which episodes (this season, the whole series, the ones not watched yet), and the quality. */
+  // Keep the profile's language near the top, but leave the original download
+  // untouched until the viewer asks the server to pick a particular sound track.
+  function audioOptions(series) {
+    var preferred = V.pref('audioLang'), langs = [], first = '';
+    (S.boot.languages || []).forEach(function (l) {
+      var option = '<option value="' + V.esc(l.code) + '">' + V.esc(l.name) + '</option>';
+      if (l.code === preferred) first = option; else langs.push(option);
+    });
+    return '<label class="field"><span>' + V.t('Audio') + '</span><select class="input" data-audio>' +
+      '<option value="">' + V.t('No preference') + '</option>' +
+      '<optgroup label="' + V.esc(V.t('Preferred audio language')) + '">' + first + langs.join('') + '</optgroup></select></label>' +
+      (series ? '<p class="dim small">' + V.t('Each episode uses the chosen language if available, or another main track.') + '</p>' :
+        '<button type="button" class="btn sm" data-tracks>' + V.t('Show audio tracks') + '</button>');
+  }
+  function audioChoice(d) {
+    var sel = V.$('[data-audio]', d), v = sel && sel.value;
+    return /^\d+$/.test(v) ? { audio: +v } : { audioLang: v || '' };
+  }
+  // Only inspect a provider's file on request. Language selection works even
+  // when its connection limit prevents looking inside before the download.
+  function audioTracks(d, it) {
+    var btn = V.$('[data-tracks]', d), sel = V.$('[data-audio]', d);
+    if (!btn) return;
+    btn.onclick = function () {
+      btn.disabled = true;
+      V.api('/api/probe/' + encodeURIComponent(it.k)).then(function (p) {
+        var tracks = p.audio || [];
+        if (!tracks.length) { btn.textContent = V.t('No audio tracks found.'); return; }
+        var group = document.createElement('optgroup');
+        group.label = V.t('Audio tracks');
+        tracks.forEach(function (track) {
+          var o = document.createElement('option');
+          o.value = String(track.i);
+          o.textContent = [V.t('Track {x}', { x: track.i + 1 }), V.trackName(track), (track.codec || '').toUpperCase(), track.channels ? track.channels + 'ch' : ''].filter(Boolean).join(' · ');
+          group.appendChild(o);
+        });
+        sel.insertBefore(group, sel.children[1]);
+        btn.hidden = true;
+        sel.focus();
+      }, function (e) { btn.disabled = false; V.fail(e); });
+    };
+  }
+
+  /** A series' Download: which episodes (this season, the whole series, the ones not watched yet), quality and language. */
   function chooseSeries(show, season) {
     if (!S.settings.allowDownloads && !S.profile.admin) return V.toast(V.t('Downloads are turned off on this server.'), { error: true });
     var stored = canStore();
@@ -228,12 +281,13 @@ V.downloads = (function () {
             (unwatched.length && unwatched.length < eps.length ? opt('new', V.t('Not watched yet'), unwatched.length) : '') +
             (seasons.length > 1 ? opt('all', V.t('The whole series'), eps.length) : '') + '</select></label>' +
           '<label class="field"><span>' + V.t('Quality') + '</span><select class="input" data-q><option value="0">' + V.t('Original') + '</option><option value="1080">1080p</option><option value="720" selected>' + V.t('720p (smaller)') + '</option><option value="480">' + V.t('480p (smallest)') + '</option></select></label>' +
+          audioOptions(true) +
           (stored ? '<label class="check"><input type="checkbox" data-file><span>' + V.t('Save as files on this device instead of inside the app') + '</span></label>' : '<p class="dim small">' + V.t('This address isn’t secure (https), so each episode is saved as an MP4 file. On https they can be kept inside the app for offline watching.') + '</p>') +
           '<p class="dim small">' + V.t('They download one at a time. You can keep watching meanwhile; Downloads shows how far along they are.') + '</p>',
         actions: [{ label: V.t('Cancel') }, { label: V.t('Download'), primary: true, fn: function (d) {
           var w = V.$('[data-which]', d).value, q = +V.$('[data-q]', d).value, f = V.$('[data-file]', d);
           var pick = w === 'all' ? eps : w === 'new' ? unwatched : eps.filter(function (e) { return 's' + e.s === w; });
-          startMany(pick.slice().sort(function (a, b) { return (a.s - b.s) || (a.e - b.e); }), { quality: q, asFile: !stored || (f && f.checked) });
+          startMany(pick.slice().sort(function (a, b) { return (a.s - b.s) || (a.e - b.e); }), { quality: q, audioLang: audioChoice(d).audioLang, asFile: !stored || (f && f.checked) });
         } }],
       });
     }, function (e) { V.toast(V.t('Couldn’t get the episodes: {message}', { message: V.tm(e.message) }), { error: true }); });
@@ -244,9 +298,16 @@ V.downloads = (function () {
     V.dialog({
       title: V.t('Download “{n}”', { n: it.n }),
       body: '<label class="field"><span>' + V.t('Quality') + '</span><select class="input" data-q><option value="0">' + V.t('Original') + '</option><option value="1080">1080p</option><option value="720" selected>' + V.t('720p (smaller)') + '</option><option value="480">' + V.t('480p (smallest)') + '</option></select></label>' +
+        (it.t === 'movie' || it.t === 'episode' ? audioOptions(false) : '') +
         (stored ? '<label class="check"><input type="checkbox" data-file><span>' + V.t('Save as a file on this device instead of inside the app') + '</span></label>' : '<p class="dim small">' + V.t('This address isn’t secure (https), so the video is saved as an MP4 file you open with any player. On https it can be kept inside the app for offline watching.') + '</p>') +
-        '<p class="dim small">' + V.t('In the original quality it comes straight from the provider when it allows that (converted to MP4 in this browser if needed); otherwise, and for the smaller sizes, the server fetches and converts it.') + '</p>',
-      actions: [{ label: V.t('Cancel') }, { label: V.t('Download'), primary: true, fn: function (d) { var q = +V.$('[data-q]', d).value; var f = V.$('[data-file]', d); start(it, { quality: q, asFile: !stored || (f && f.checked) }); } }],
+        '<p class="dim small">' + V.t('Original quality can download straight from the provider. Choosing audio or a smaller size uses the server.') + '</p>',
+      onOpen: function (d) { audioTracks(d, it); },
+      actions: [{ label: V.t('Cancel') }, { label: V.t('Download'), primary: true, fn: function (d) {
+        var opts = audioChoice(d), f = V.$('[data-file]', d);
+        opts.quality = +V.$('[data-q]', d).value;
+        opts.asFile = !stored || (f && f.checked);
+        start(it, opts);
+      } }],
     });
   }
 
@@ -308,7 +369,7 @@ V.downloads = (function () {
     room(r.k).then(function (a) {
       if (a.free === false) throw WAIT;
       r.wait = false;
-      return fetch('/api/download/' + encodeURIComponent(r.k) + (r.quality ? '?height=' + r.quality : ''), { signal: cur.ac.signal, credentials: 'same-origin' });
+      return fetch(downloadUrl(r.k, r), { signal: cur.ac.signal, credentials: 'same-origin' });
     }).then(function (x) {
       res = x;
       if (!res.ok) return res.json().catch(function () { return {}; }).then(function (j) { throw new Error(j.error || 'HTTP ' + res.status); });

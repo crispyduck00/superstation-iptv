@@ -103,6 +103,7 @@ const { Markers } = require('./lib/markers');
 const { ConnTest } = require('./lib/conntest');
 const { listUsage: usageOf, mineOnly: onlyBy } = require('./lib/usage');
 const { Held } = require('./lib/held');
+const { downloadAudio } = require('./lib/download-audio');
 const P = require('./lib/parse');
 const { xmlEsc, fmtTime, moreTags } = require('./lib/xmltv');
 const { readText, HttpError, sendJSON, sendText, readBody, readJSON, isUrl, clampInt, log, isGuestId, wireStatus, dropComments } = require('./lib/util');
@@ -3556,7 +3557,11 @@ route('GET', '/api/download/:k', async (req, res, p, q, ctx) => {
   // (Only asked about — a download manager, a phone's own: what it is, and nothing else. The whole film was fetched, or
   // converted to its end, for an answer that carries none of it, one of the provider's connections taken all along.)
   if (req.method === 'HEAD') { res.writeHead(200, { 'Content-Type': pr.vcodec ? 'video/mp4' : MIME[ext] || 'audio/mp4', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(safe + ext)}`, 'Cache-Control': 'no-store' }); return res.end(); }
-  if (isMp4 && okVideo && okAudio && !height) {
+  // An original MP4 can contain several sound tracks. When one was requested,
+  // remux the file with that track, copying compatible video at its original size.
+  const audio = q.has('audio') ? clampInt(q.get('audio'), 0, 64, 0) : undefined;
+  const audioLang = (q.get('audioLang') || '').slice(0, 16);
+  if (isMp4 && okVideo && okAudio && !height && audio === undefined && !audioLang) {
     if (src.local) return serveFile(req, res, src.input, { download: safe + path.extname(src.input) });
     const ac = new AbortController();
     res.on('close', () => ac.abort());
@@ -3593,10 +3598,8 @@ route('GET', '/api/download/:k', async (req, res, p, q, ctx) => {
   }
   // Sound this ffmpeg can't decode (AC-4): another track it can, else the picture without sound — as for playing
   // (/api/play/session), rather than a download that fails at once.
-  let audioTrack = clampInt(q.get('audio'), 0, 64, 0), noAudio = false;
   const tracks = pr.audio || [];
-  const cur = tracks.find((a) => a.i === audioTrack) || tracks[0];
-  if (cur && pr.vcodec && !media.canDecode(cur.codec)) { const other = tracks.find((a) => media.canDecode(a.codec)); if (other) audioTrack = other.i; else noAudio = true; }
+  const { audioTrack, noAudio } = downloadAudio(tracks, { audio, audioLang }, (codec) => !pr.vcodec || media.canDecode(codec));
   media.mp4(src.input, { headers: src.headers, transcode: !okVideo || !!(height && pr.height > height), height, audioTrack, noAudio, hdr: media.hdrKind(pr), interlaced: !!pr.field, copySound: media.soundCopies(tracks.find((a) => a.i === audioTrack)) }, req, res, safe + ext);
 });
 route('GET', '/api/markers/:k', (req, res, p, q, ctx) => { const it = item(ctx, p.k); markers.want(it.k, clampInt(q.get('alt'), -1, 999, -1)); return markers.get(it.k); });
