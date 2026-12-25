@@ -12,6 +12,10 @@
   - Plex: the server address and a Plex token (open any film → ⋯ → Get Info → View XML; the address ends in `X-Plex-Token=…`).
   - The addresses carry the login the way the media servers' own web players do, so use an account made for this rather than an administrator.
 
+## Movies in local folders
+
+For films with similar names and the same release year, you can include a Jellyfin-style TMDB movie ID in the folder immediately containing each video. For example, `Harbor (2021) [tmdbid-123]/Harbor (2021).mp4` and `The Harbor (2021) [tmdbid-456]/The Harbor (2021).mp4` appear as two titles. Use the actual movie IDs in place of these example numbers. Folders without an ID still use the usual title matching.
+
 ## My channels (your own 24/7 channels)
 
 **Admin → My channels → Make a channel**: pick a category, a genre, a film series (a TMDB collection) or titles you choose, films, series or both, and the order (shuffled, in order, or oldest first). The channel appears in **Live TV** and the **TV guide** (channel numbers from 901 unless you give one) with a logo made from its posters.
